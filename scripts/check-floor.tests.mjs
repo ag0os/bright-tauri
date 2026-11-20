@@ -92,19 +92,20 @@ test('CHECKS-002 source suppression checks reject directives in both languages',
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const path = await import('node:path');
-  const { assertNoSourceSuppressions, root } = await import('./check-floor.mjs');
+  const { assertNoSourceSuppressions } = await import('./check-floor.mjs');
   const directory = mkdtempSync(path.join(tmpdir(), 'bright-suppression-test-'));
+  const tipDirectory = mkdtempSync(path.join(tmpdir(), 'bright-suppression-tip-'));
   const files = ['src/suppression-check-probe.ts', 'src-tauri/src/suppression_check_probe.rs'];
   try {
     for (const file of files) {
-      mkdirSync(path.dirname(path.join(directory, file)), { recursive: true });
+      mkdirSync(path.dirname(path.join(tipDirectory, file)), { recursive: true });
     }
-    const state = { directory, changed: files };
-    writeFileSync(path.join(root, files[0]), '// ordinary comment\n');
-    writeFileSync(path.join(root, files[1]), '// ordinary comment\n');
+    const state = { directory, tipDirectory, changed: files };
+    writeFileSync(path.join(tipDirectory, files[0]), '// ordinary comment\n');
+    writeFileSync(path.join(tipDirectory, files[1]), '// ordinary comment\n');
     assert.doesNotThrow(() => assertNoSourceSuppressions(state, 'typescript'));
     assert.doesNotThrow(() => assertNoSourceSuppressions(state, 'rust'));
-    writeFileSync(path.join(root, files[0]), '// Stryker disable next-line all\n');
+    writeFileSync(path.join(tipDirectory, files[0]), '// Stryker disable next-line all\n');
     assert.throws(
       () => assertNoSourceSuppressions(state, 'typescript'),
       /Source mutation suppression/,
@@ -114,11 +115,11 @@ test('CHECKS-002 source suppression checks reject directives in both languages',
       '#[cfg_attr(miri, mutants :: skip)]',
       '#[cfg_attr(miri,\n mutants::skip)]',
     ]) {
-      writeFileSync(path.join(root, files[1]), source);
+      writeFileSync(path.join(tipDirectory, files[1]), source);
       assert.throws(() => assertNoSourceSuppressions(state, 'rust'), /Source mutation suppression/);
     }
   } finally {
     rmSync(directory, { recursive: true, force: true });
-    for (const file of files) rmSync(path.join(root, file), { force: true });
+    rmSync(tipDirectory, { recursive: true, force: true });
   }
 });

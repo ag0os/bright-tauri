@@ -161,10 +161,11 @@ export function typescriptFull(changed) {
 // Scan the changed source in both trees, including tests and zero-mutant files.
 // Configuration exclusions are owner-reviewed; source directives cannot add debt.
 export function assertNoSourceSuppressions(state, language) {
+  const tipDirectory = state.tipDirectory ?? root;
   const pattern = language === 'rust' ? /mutants\s*::\s*skip/ : /Stryker\s+disable/;
   const accepts = language === 'rust' ? /^src-tauri\/.*\.rs$/ : /^src\/.*\.[cm]?[jt]sx?$/;
   for (const file of state.changed.filter((file) => accepts.test(file))) {
-    const filename = path.join(root, file);
+    const filename = path.join(tipDirectory, file);
     if (!existsSync(filename)) continue;
     const added = existsSync(path.join(state.directory, file))
       ? run('git', ['diff', '--no-ext-diff', '--unified=0', state.base || 'HEAD', '--', file])
