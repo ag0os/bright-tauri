@@ -123,3 +123,14 @@ test('CHECKS-002 source suppression checks reject directives in both languages',
     rmSync(tipDirectory, { recursive: true, force: true });
   }
 });
+
+test('CHECKS-001 resolved test graph selects the real application subject in both trees', async () => {
+  const { root, selectMutationSubjects } = await import('./check-floor.mjs');
+  const selected = await selectMutationSubjects({
+    directory: root,
+    changed: ['src/shared/utils/LRUCache.test.ts'],
+  });
+  assert.equal(selected.full, false);
+  assert.deepEqual(selected.base, ['src/shared/utils/LRUCache.ts']);
+  assert.deepEqual(selected.tip, selected.base);
+});
