@@ -12,6 +12,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import {
+  existsSync,
   globSync,
   mkdirSync,
   mkdtempSync,
@@ -93,7 +94,7 @@ export function badMutants(report) {
     const offset = ({ line, column }) =>
       lines.slice(0, line - 1).reduce((n, s) => n + s.length + 1, 0) + column - 1;
     for (const mutant of entry.mutants) {
-      if (!['Survived', 'NoCoverage', 'RuntimeError'].includes(mutant.status)) continue;
+      if (!['Survived', 'NoCoverage', 'RuntimeError', 'Ignored'].includes(mutant.status)) continue;
       const { start, end } = mutant.location;
       result.push(
         JSON.stringify([
@@ -105,7 +106,7 @@ export function badMutants(report) {
             .slice(start.line - 1, end.line)
             .join('\n')
             .trim(),
-          mutant.status === 'RuntimeError' ? 'RuntimeError' : 'Uncaught',
+          ['RuntimeError', 'Ignored'].includes(mutant.status) ? mutant.status : 'Uncaught',
         ]),
       );
     }
@@ -149,17 +150,107 @@ async function mutationRun(directory, selected, label) {
     rmSync(configFile, { force: true });
   }
 }
-async function mutationFloor(state) {
-  const allBase = await subjects(state.directory);
-  const allTip = await subjects(root);
-  const full = state.changed.some((file) =>
-    /^(src\/test\/|src\/test-utils\/|vitest\.config\.|stryker\.config\.|scripts\/.*(floor|mutation)|package(-lock)?\.json)/.test(
+export function typescriptFull(changed) {
+  return changed.some((file) =>
+    /^(src\/test\/|src\/test-utils\/|vitest\.config\.|stryker\.config\.|scripts\/check-floor\.mjs$)/.test(
       file,
     ),
   );
-  const selected = new Set(full ? [...allBase, ...allTip] : state.changed);
-  const base = allBase.filter((file) => selected.has(file));
-  const tip = allTip.filter((file) => selected.has(file));
+}
+
+// Scan the changed source in both trees, including tests and zero-mutant files.
+// Configuration exclusions are owner-reviewed; source directives cannot add debt.
+export function assertNoSourceSuppressions(state, language) {
+  const pattern = language === 'rust' ? /mutants\s*::\s*skip/ : /Stryker\s+disable/;
+  const accepts = language === 'rust' ? /^src-tauri\/.*\.rs$/ : /^src\/.*\.[cm]?[jt]sx?$/;
+  for (const file of state.changed.filter((file) => accepts.test(file))) {
+    const filename = path.join(root, file);
+    if (!existsSync(filename)) continue;
+    const added = existsSync(path.join(state.directory, file))
+      ? run('git', ['diff', '--no-ext-diff', '--unified=0', state.base || 'HEAD', '--', file])
+          .split('\n')
+          .filter((line) => line.startsWith('+') && !line.startsWith('+++'))
+          .map((line) => line.slice(1))
+          .join('\n')
+      : readFileSync(filename, 'utf8');
+    if (pattern.test(added)) {
+      throw new Error(
+        `Source mutation suppression added in ${file}; use the owned mutation configuration`,
+      );
+    }
+  }
+}
+
+function testSubjects(directory, changed, label) {
+  const tests = changed.filter(
+    (file) => /\.(test|spec)\.[tj]sx?$/.test(file) && existsSync(path.join(directory, file)),
+  );
+  if (!tests.length) return [];
+  const configFile = path.join(directory, '.check-depcruise.cjs');
+  writeFileSync(
+    configFile,
+    `module.exports = { options: {
+    doNotFollow: { path: 'node_modules' },
+    tsConfig: { fileName: 'tsconfig.json' }, tsPreCompilationDeps: true,
+    enhancedResolveOptions: { extensions: ['.ts', '.tsx', '.js', '.json'] }
+  } };\n`,
+  );
+  try {
+    const graph = JSON.parse(
+      run(
+        path.join(root, 'node_modules/.bin/depcruise'),
+        [...tests, '--config', configFile, '--output-type', 'json'],
+        directory,
+      ),
+    );
+    save(`mutation-test-graph-${label}.json`, graph);
+    return reachableSubjects(graph, tests);
+  } finally {
+    rmSync(configFile, { force: true });
+  }
+}
+
+export function reachableSubjects(graph, tests) {
+  const modules = new Map(graph.modules.map((entry) => [entry.source, entry]));
+  const visited = new Set();
+  function visit(file) {
+    if (visited.has(file)) return;
+    const entry = modules.get(file);
+    if (!entry) throw new Error(`Missing dependency graph module: ${file}`);
+    visited.add(file);
+    for (const dependency of entry.dependencies) {
+      if (dependency.couldNotResolve)
+        throw new Error(`Unresolved test dependency: ${file} -> ${dependency.module}`);
+      if (dependency.resolved?.startsWith('src/')) visit(dependency.resolved);
+    }
+  }
+  for (const file of tests) visit(file);
+  return visited;
+}
+
+export async function selectMutationSubjects(state) {
+  const allBase = await subjects(state.directory);
+  const allTip = await subjects(root);
+  const full = typescriptFull(state.changed);
+  const selected = new Set(
+    full
+      ? [...allBase, ...allTip]
+      : [
+          ...state.changed,
+          ...testSubjects(state.directory, state.changed, 'base'),
+          ...testSubjects(root, state.changed, 'tip'),
+        ],
+  );
+  return {
+    full,
+    base: allBase.filter((file) => selected.has(file)),
+    tip: allTip.filter((file) => selected.has(file)),
+  };
+}
+
+async function mutationFloor(state) {
+  assertNoSourceSuppressions(state, 'typescript');
+  const { full, base, tip } = await selectMutationSubjects(state);
   save('mutation-subjects.json', { baseCommit: state.base, full, base, tip });
   console.log(
     `Mutation subjects base (${base.length}):\n${base.join('\n')}\nMutation subjects tip (${tip.length}):\n${tip.join('\n')}`,

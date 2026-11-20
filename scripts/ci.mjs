@@ -9,19 +9,19 @@ function run(command, args, cwd = root) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
+run('tsc', ['--noEmit']);
+run('npm', ['run', 'lint:all']);
+run('npm', ['run', 'test:run']);
+run('cargo', ['test'], fileURLToPath(new URL('../src-tauri/', import.meta.url)));
 run('node', [
   '--test',
   'scripts/check-floor.tests.mjs',
   'scripts/check-health-floor.tests.mjs',
   'scripts/check-rust-floor.tests.mjs',
 ]);
-run('npm', ['run', 'check:health']);
-run('npm', ['run', 'check:rust-mutation']);
-run('npm', ['run', 'check:mutation']);
-run('tsc', ['--noEmit']);
-run('npm', ['run', 'lint:all']);
-run('npm', ['run', 'test:run']);
-run('cargo', ['test'], fileURLToPath(new URL('../src-tauri/', import.meta.url)));
+run('node', ['scripts/check-health-floor.mjs']);
+run('node', ['scripts/check-rust-floor.mjs']);
+run('node', ['scripts/check-floor.mjs']);
 
 // cargo test regenerates these files via ts-rs, including previously untracked types.
 const drift = spawnSync('git', ['status', '--porcelain', '--', 'src/types'], {

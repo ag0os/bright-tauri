@@ -40,3 +40,85 @@ test('runtime errors stay visible and cannot mask a newly surviving mutant', () 
   assert.equal(failed.length, 1);
   assert.notDeepEqual(failed, survived);
 });
+
+test('CHECKS-002 ignored mutants are findings', () => {
+  const ignored = badMutants(report('return true;\n', 1, 'Ignored'));
+  assert.equal(ignored.length, 1);
+  assert.throws(() => compare([], ignored, 'ignored-proof'), /new findings/);
+});
+
+test('CHECKS-001 changed tests select direct and transitive subjects', async () => {
+  const { reachableSubjects } = await import('./check-floor.mjs');
+  const graph = {
+    modules: [
+      { source: 'src/a.test.ts', dependencies: [{ resolved: 'src/a.ts' }] },
+      { source: 'src/a.ts', dependencies: [{ resolved: 'src/b.ts' }] },
+      { source: 'src/b.ts', dependencies: [{ resolved: 'src/a.ts' }] },
+    ],
+  };
+  assert.deepEqual(
+    [...reachableSubjects(graph, ['src/a.test.ts'])],
+    ['src/a.test.ts', 'src/a.ts', 'src/b.ts'],
+  );
+  assert.throws(() => reachableSubjects({ modules: [] }, ['src/a.test.ts']), /Missing/);
+  graph.modules[0].dependencies.push({ couldNotResolve: true, module: './missing' });
+  assert.throws(() => reachableSubjects(graph, ['src/a.test.ts']), /Unresolved|unresolved/);
+});
+
+test('CHECKS-003 full triggers exclude package manifests and unrelated floor scripts', async () => {
+  const { typescriptFull } = await import('./check-floor.mjs');
+  for (const file of [
+    'package.json',
+    'package-lock.json',
+    'scripts/check-rust-floor.mjs',
+    'scripts/check-health-floor.mjs',
+    'scripts/check-floor.tests.mjs',
+    'scripts/mutation-survivors.mjs',
+  ]) {
+    assert.equal(typescriptFull([file]), false, file);
+  }
+  for (const file of [
+    'src/test/setup.ts',
+    'src/test-utils/tauri.ts',
+    'vitest.config.ts',
+    'stryker.config.mjs',
+    'scripts/check-floor.mjs',
+  ]) {
+    assert.equal(typescriptFull([file]), true, file);
+  }
+});
+
+test('CHECKS-002 source suppression checks reject directives in both languages', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { assertNoSourceSuppressions, root } = await import('./check-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-suppression-test-'));
+  const files = ['src/suppression-check-probe.ts', 'src-tauri/src/suppression_check_probe.rs'];
+  try {
+    for (const file of files) {
+      mkdirSync(path.dirname(path.join(directory, file)), { recursive: true });
+    }
+    const state = { directory, changed: files };
+    writeFileSync(path.join(root, files[0]), '// ordinary comment\n');
+    writeFileSync(path.join(root, files[1]), '// ordinary comment\n');
+    assert.doesNotThrow(() => assertNoSourceSuppressions(state, 'typescript'));
+    assert.doesNotThrow(() => assertNoSourceSuppressions(state, 'rust'));
+    writeFileSync(path.join(root, files[0]), '// Stryker disable next-line all\n');
+    assert.throws(
+      () => assertNoSourceSuppressions(state, 'typescript'),
+      /Source mutation suppression/,
+    );
+    for (const source of [
+      '#[mutants::skip]',
+      '#[cfg_attr(miri, mutants :: skip)]',
+      '#[cfg_attr(miri,\n mutants::skip)]',
+    ]) {
+      writeFileSync(path.join(root, files[1]), source);
+      assert.throws(() => assertNoSourceSuppressions(state, 'rust'), /Source mutation suppression/);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    for (const file of files) rmSync(path.join(root, file), { force: true });
+  }
+});

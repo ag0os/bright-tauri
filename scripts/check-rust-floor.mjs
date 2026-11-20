@@ -11,7 +11,16 @@ import { spawnSync } from 'node:child_process';
 import { globSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { cleanup, compare, output, root, run, save, snapshot } from './check-floor.mjs';
+import {
+  assertNoSourceSuppressions,
+  cleanup,
+  compare,
+  output,
+  root,
+  run,
+  save,
+  snapshot,
+} from './check-floor.mjs';
 
 export function rustFindings(report, source) {
   if (!Array.isArray(report.outcomes) || !report.end_time)
@@ -58,6 +67,8 @@ function rustRun(directory, subjects, label) {
     [
       '+1.99.0',
       'mutants',
+      '--config',
+      path.join(root, 'src-tauri/.cargo/mutants.toml'),
       '--copy-target=false',
       '--jobs',
       '1',
@@ -104,12 +115,30 @@ function rustRun(directory, subjects, label) {
     readFileSync(path.join(directory, 'src-tauri', file), 'utf8'),
   );
 }
+export function rustFull(state) {
+  return state.changed.some((file) => {
+    if (/^src-tauri\/(tests\/|\.cargo\/|Cargo\.(toml|lock)$|build\.rs$)/.test(file)) return true;
+    // Without a Rust import resolver, separate test modules conservatively cover
+    // every source. Check both trees so deletions retain their obligations.
+    if (!/^src-tauri\/src\/.*\.rs$/.test(file)) return false;
+    if (/(^|\/)(tests?)(\/|\.rs$)|(_tests?|\.test)\.rs$/.test(file)) return true;
+    return [state.directory, root].some((directory) => {
+      try {
+        return /^\s*#!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/m.test(
+          readFileSync(path.join(directory, file), 'utf8'),
+        );
+      } catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      }
+    });
+  });
+}
 function rustFloor(state) {
+  assertNoSourceSuppressions(state, 'rust');
   const all = (directory) =>
     [...globSync('src/**/*.rs', { cwd: path.join(directory, 'src-tauri') })].sort();
-  const full = state.changed.some((file) =>
-    /^src-tauri\/(tests\/|\.cargo\/|Cargo\.(toml|lock)$|build\.rs$)/.test(file),
-  );
+  const full = rustFull(state);
   const changed = new Set(
     state.changed.filter((file) => file.startsWith('src-tauri/')).map((file) => file.slice(10)),
   );

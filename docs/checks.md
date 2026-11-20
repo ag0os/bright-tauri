@@ -1,20 +1,35 @@
 # Merge-base checks
 
-`npm run ci` runs the mutation floor before the existing type, lint, test, Rust,
-and generated binding checks. `BASE` selects the reference for `git merge-base`
+`npm run ci` runs type checking, lint, frontend tests, Rust tests, gate regression
+tests, health floors, Rust mutation, TypeScript mutation, and generated binding
+drift checking, in that order. Floors are invoked by script path, not package
+script indirection. `BASE` selects the reference for `git merge-base`
 (default `origin/main`). Fetch that reference and enough history first. Local
 checks include tracked working edits and untracked files, not only HEAD.
 
 `npm run check:mutation` selects changed files under the Stryker configuration's
-mutate globs. Shared test infrastructure, Vitest or Stryker configuration,
-package manifests, and floor scripts expand selection to every subject. Base
+mutate globs. Changed test/spec files select application subjects they import,
+directly or transitively, using dependency-cruiser on both base and tip. Deleted
+tests retain their base imports. Unresolved imports fail closed. The graph uses
+TypeScript paths and includes type imports, without the health graph's test
+exclusions. Graph reports are retained alongside mutation reports.
+
+Changes under `src/test/` or `src/test-utils/`, `vitest.config.*`,
+`stryker.config.*`, and `scripts/check-floor.mjs` select every TypeScript subject.
+Package manifests and other floor scripts do not trigger full TypeScript runs. Base
 and tip subjects are written to `reports/checks/mutation-subjects.json` and
 printed before execution. Removed or renamed subjects fail closed and require
 an explicit review rather than silently losing their old obligations.
 
 Both runs are fresh, without incremental reuse. Survived and NoCoverage mutants
 share a bad-outcome category. Runtime errors are compared in a separate category,
-so existing runner failures do not masquerade as killed mutants or hide new survivors. Identity uses path, mutator, original source span,
+so existing runner failures do not masquerade as killed mutants or hide new survivors.
+Ignored mutants are also findings, in a separate category. New source directives
+containing `Stryker disable` or `mutants::skip` (including spaced and multiline
+Rust paths and cfg_attr forms) fail before mutation, even in tests or files with
+zero mutants. This conservative text check can also reject examples in strings
+or comments. Suppressions belong only in the owned `stryker.config.mjs` or
+`src-tauri/.cargo/mutants.toml`, under owner review. Identity uses path, mutator, original source span,
 replacement, and trimmed containing lines, with occurrence counts for duplicates.
 Line shifts do not matter. Context edits can flag old debt as new; identical
 expressions on identical lines can swap outcomes without detection. See the
@@ -64,7 +79,15 @@ rule's analysis of the base, rather than rejecting historical dependencies.
 Install `cargo install cargo-mutants --version 27.1.0 --locked` and Rust 1.99.0.
 `npm run mutation:rust` remains a full local report. `check:rust-mutation` selects
 changed Rust source files; changes to Cargo manifests, build setup, `.cargo`,
-or external tests select all Rust files. Removed or renamed files fail closed.
+or external tests select all Rust files. Separate test modules under `src`
+(named test/tests, test directories, `_test.rs`/`_tests.rs`/`.test.rs`, or files
+with an inner `#![cfg(test)]`) also conservatively select all sources. Both trees
+are inspected, so deleting a separate test still selects its subjects. Embedded
+tests select their containing source through the ordinary changed-file rule.
+There is no Rust import resolver installed; separate test selection is broader
+than TypeScript. Removed or renamed files fail closed. Both Rust runs explicitly
+use the tip owned `src-tauri/.cargo/mutants.toml`, preventing differing exclusions
+from hiding base findings.
 There is no in-place mutation. Serial scratch runs share a build target cache
 at `src-tauri/target`, including across base and tip; they do not reuse test
 outcomes. Avoid concurrent Cargo or gate runs against that target.
@@ -77,8 +100,12 @@ Cargo uses locked dependency resolution and may fetch missing crates. Set
 `CARGO_NET_OFFLINE=true` when measuring with an already populated registry cache.
 CI pins the toolchain and tool; reports and subject lists are uploaded with the
 other gate evidence. Timing on macOS is evidence about this machine, not a
-measurement of the Linux CI runner. The workflow allows long full-subject runs
-without silently narrowing them.
+measurement of the Linux CI runner. The single required workflow job has a
+90-minute timeout, including setup, retained after a hosted full checks step
+measured 56 minutes. Its Cargo cache key and restore prefix include Rust 1.99.0.
+The ten-minute typical-change budget and broader full-run costs remain distinct.
+Pushes to main compare HEAD with origin/main and normally select no changes;
+PR jobs compare with the fetched merge base. Local results depend on the last fetch.
 
 Measured locally with Rust 1.99.0 and cargo-mutants 27.1.0: the full four-worker
 run tested 189 mutants in 447.02 seconds (64 caught, 54 missed, 71 unviable,
@@ -99,3 +126,13 @@ Base worktrees reuse the installed tip node_modules to keep analysis tool versio
 consistent. They do not reconstruct historical npm dependency installations.
 Dependency-induced changes shared by both trees can therefore be masked; compare
 package upgrades with this limitation in mind.
+
+Gate scripts (`scripts/check-*`, `scripts/ci.mjs`, and
+`scripts/mutation-survivors.mjs`), `.github/`, Stryker configuration, `knip.json`,
+`.dependency-cruiser.cjs`, and `src-tauri/.cargo/` require the owner's review.
+Package and Vitest configuration ownership remains an open decision.
+
+Open policies retained from the initial gate: one job without a matrix; Rust
+manifest full triggers and fail-closed timeouts; context-sensitive identities,
+duplicate limits and nondeterministic mutation outcomes; removed/renamed subjects
+requiring review; package/Vitest ownership. No retry or removal allowlist is added.

@@ -5,6 +5,11 @@
 /.github/                          @ag0os
 /scripts/ci.mjs                    @ag0os
 /stryker.config.mjs                @ag0os
+/scripts/check-*                  @ag0os
+/scripts/mutation-survivors.mjs    @ag0os
+/knip.json                        @ag0os
+/.dependency-cruiser.cjs           @ag0os
+/src-tauri/.cargo/                @ag0os
 
 # Stored data: schema migrations
 /src-tauri/src/db/migrations.rs    @ag0os

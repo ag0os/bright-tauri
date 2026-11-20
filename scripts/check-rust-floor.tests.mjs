@@ -44,3 +44,20 @@ test('Rust timeouts, failed baselines and incomplete outcomes fail closed', () =
   failed.outcomes[0].summary = 'Failure';
   assert.throws(() => rustFindings(failed, () => ''), /baseline failed/);
 });
+
+test('CHECKS-001 separate Rust tests select all sources and manifests retain full selection', async () => {
+  const { rustFull } = await import('./check-rust-floor.mjs');
+  for (const file of [
+    'src-tauri/tests/story.rs',
+    'src-tauri/src/tests/story.rs',
+    'src-tauri/src/story_tests.rs',
+    'src-tauri/Cargo.lock',
+    'src-tauri/.cargo/mutants.toml',
+  ]) {
+    assert.equal(rustFull({ directory: process.cwd(), changed: [file] }), true, file);
+  }
+  assert.equal(
+    rustFull({ directory: process.cwd(), changed: ['src-tauri/src/models/story.rs'] }),
+    false,
+  );
+});
