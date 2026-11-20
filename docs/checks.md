@@ -102,8 +102,10 @@ Cargo uses locked dependency resolution and may fetch missing crates. Set
 CI pins the toolchain and tool; reports and subject lists are uploaded with the
 other gate evidence. Timing on macOS is evidence about this machine, not a
 measurement of the Linux CI runner. The single required workflow job has a
-90-minute timeout, including setup, retained after a hosted full checks step
-measured 56 minutes. Its Cargo cache key and restore prefix include Rust 1.99.0.
+150-minute timeout, including setup. The earlier hosted checks step measured
+56 minutes; adding the owned Rust configuration now also triggers full Rust
+selection, measured at about 20 minutes locally. The larger timeout provides
+headroom for that additional work; the combined hosted runtime is unmeasured. Its Cargo cache key and restore prefix include Rust 1.99.0.
 The ten-minute typical-change budget and broader full-run costs remain distinct.
 Pushes to main compare HEAD with origin/main and normally select no changes;
 PR jobs compare with the fetched merge base. Local results depend on the last fetch.
