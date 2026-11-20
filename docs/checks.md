@@ -81,7 +81,8 @@ Install `cargo install cargo-mutants --version 27.1.0 --locked` and Rust 1.99.0.
 changed Rust source files; changes to Cargo manifests, build setup, `.cargo`,
 or external tests select all Rust files. Separate test modules under `src`
 (named test/tests, test directories, `_test.rs`/`_tests.rs`/`.test.rs`, or files
-with an inner `#![cfg(test)]`) also conservatively select all sources. Both trees
+with an inner `#![cfg(test)]`, plus external `#[cfg(test)] mod` declarations
+including custom `#[path]` filenames) also conservatively select all sources. Both trees
 are inspected, so deleting a separate test still selects its subjects. Embedded
 tests select their containing source through the ordinary changed-file rule.
 There is no Rust import resolver installed; separate test selection is broader

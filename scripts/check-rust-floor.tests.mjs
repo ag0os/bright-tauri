@@ -61,3 +61,21 @@ test('CHECKS-001 separate Rust tests select all sources and manifests retain ful
     false,
   );
 });
+
+test('CHECKS-001 custom external Rust test module remains selected after deletion', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { rustFull } = await import('./check-rust-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-rust-test-modules-'));
+  try {
+    mkdirSync(path.join(directory, 'src-tauri/src'), { recursive: true });
+    writeFileSync(
+      path.join(directory, 'src-tauri/src/lib.rs'),
+      '#[cfg(test)]\n#[path = "regression.rs"]\nmod custom;\n',
+    );
+    assert.equal(rustFull({ directory, changed: ['src-tauri/src/regression.rs'] }), true);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

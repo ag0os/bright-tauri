@@ -173,7 +173,12 @@ export function assertNoSourceSuppressions(state, language) {
           .map((line) => line.slice(1))
           .join('\n')
       : readFileSync(filename, 'utf8');
-    if (pattern.test(added)) {
+    const current = readFileSync(filename, 'utf8');
+    const previous = existsSync(path.join(state.directory, file))
+      ? readFileSync(path.join(state.directory, file), 'utf8')
+      : '';
+    const count = (source) => [...source.matchAll(new RegExp(pattern.source, 'g'))].length;
+    if (pattern.test(added) || count(current) > count(previous)) {
       throw new Error(
         `Source mutation suppression added in ${file}; use the owned mutation configuration`,
       );

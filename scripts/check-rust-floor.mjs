@@ -115,12 +115,37 @@ function rustRun(directory, subjects, label) {
     readFileSync(path.join(directory, 'src-tauri', file), 'utf8'),
   );
 }
+function separateRustTestNames(directory) {
+  const names = new Set();
+  for (const file of globSync('src/**/*.rs', { cwd: path.join(directory, 'src-tauri') })) {
+    const source = readFileSync(path.join(directory, 'src-tauri', file), 'utf8');
+    // Conservative external test module discovery, including custom #[path].
+    for (const match of source.matchAll(/((?:#\[[^\]]*\]\s*)+)mod\s+(\w+)\s*;/g)) {
+      if (!/#\[\s*cfg\s*\(\s*test\s*\)\s*\]/.test(match[1])) continue;
+      names.add(match[2]);
+      const custom = /#\[\s*path\s*=\s*"([^"]+)"\s*\]/.exec(match[1]);
+      if (custom) names.add(path.basename(custom[1], '.rs'));
+    }
+  }
+  return names;
+}
 export function rustFull(state) {
+  const separate = new Set([
+    ...separateRustTestNames(state.directory),
+    ...separateRustTestNames(root),
+  ]);
   return state.changed.some((file) => {
     if (/^src-tauri\/(tests\/|\.cargo\/|Cargo\.(toml|lock)$|build\.rs$)/.test(file)) return true;
     // Without a Rust import resolver, separate test modules conservatively cover
     // every source. Check both trees so deletions retain their obligations.
     if (!/^src-tauri\/src\/.*\.rs$/.test(file)) return false;
+    if (
+      file
+        .slice(0, -3)
+        .split('/')
+        .some((part) => separate.has(part))
+    )
+      return true;
     if (/(^|\/)(tests?)(\/|\.rs$)|(_tests?|\.test)\.rs$/.test(file)) return true;
     return [state.directory, root].some((directory) => {
       try {
