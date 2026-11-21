@@ -9,7 +9,9 @@ checks include tracked working edits and untracked files, not only HEAD.
 
 `npm run check:mutation` selects changed files under the Stryker configuration's
 mutate globs. Changed test/spec files select application subjects they import,
-directly or transitively, using dependency-cruiser on both base and tip. Deleted
+directly or transitively, using dependency-cruiser on both base and tip. Test
+recognition includes Vitest module extensions such as `.mts`, `.cts`, `.mjs`,
+and `.cjs`, as well as ordinary TS/TSX and JS/JSX tests. Deleted
 tests retain their base imports. Unresolved imports fail closed. The graph uses
 TypeScript paths and includes type imports, without the health graph's test
 exclusions. Graph reports are retained alongside mutation reports.
@@ -26,7 +28,7 @@ share a bad-outcome category. Runtime errors are compared in a separate category
 so existing runner failures do not masquerade as killed mutants or hide new survivors.
 Ignored mutants are also findings, in a separate category. New source directives
 containing `Stryker disable` or `mutants::skip` (including spaced and multiline
-Rust paths and cfg_attr forms) fail before mutation, even in tests or files with
+Rust paths, inter-token comments and cfg_attr forms) fail before mutation, even in tests or files with
 zero mutants. This conservative text check can also reject examples in strings
 or comments. Suppressions belong only in the owned `stryker.config.mjs` or
 `src-tauri/.cargo/mutants.toml`, under owner review. Identity uses path, mutator, original source span,

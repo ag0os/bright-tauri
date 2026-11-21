@@ -112,6 +112,8 @@ test('CHECKS-002 source suppression checks reject directives in both languages',
     );
     for (const source of [
       '#[mutants::skip]',
+      '#[mutants /* reason */ :: /* reason */ skip]',
+      '#[mutants // reason\n :: r#skip]',
       '#[cfg_attr(miri, mutants :: skip)]',
       '#[cfg_attr(miri,\n mutants::skip)]',
     ]) {
@@ -133,4 +135,20 @@ test('CHECKS-001 resolved test graph selects the real application subject in bot
   assert.equal(selected.full, false);
   assert.deepEqual(selected.base, ['src/shared/utils/LRUCache.ts']);
   assert.deepEqual(selected.tip, selected.base);
+});
+
+test('CHECKS-001 selection recognizes Vitest test module extensions', async () => {
+  const { testFilePattern } = await import('./check-floor.mjs');
+  for (const file of [
+    'a.test.ts',
+    'a.spec.tsx',
+    'a.test.mts',
+    'a.test.cts',
+    'a.spec.mjs',
+    'a.spec.cjs',
+    'a.test.jsx',
+  ]) {
+    assert.equal(testFilePattern.test(file), true, file);
+  }
+  assert.equal(testFilePattern.test('scripts/check-floor.tests.mjs'), false);
 });

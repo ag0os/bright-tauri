@@ -162,7 +162,11 @@ export function typescriptFull(changed) {
 // Configuration exclusions are owner-reviewed; source directives cannot add debt.
 export function assertNoSourceSuppressions(state, language) {
   const tipDirectory = state.tipDirectory ?? root;
-  const pattern = language === 'rust' ? /mutants\s*::\s*skip/ : /Stryker\s+disable/;
+  const trivia = String.raw`(?:\s|/\*[\s\S]*?\*/|//[^\n]*(?:\n|$))*`;
+  const pattern =
+    language === 'rust'
+      ? new RegExp(`mutants${trivia}::${trivia}(?:r#)?skip`)
+      : /Stryker\s+disable/;
   const accepts = language === 'rust' ? /^src-tauri\/.*\.rs$/ : /^src\/.*\.[cm]?[jt]sx?$/;
   for (const file of state.changed.filter((file) => accepts.test(file))) {
     const filename = path.join(tipDirectory, file);
@@ -187,9 +191,11 @@ export function assertNoSourceSuppressions(state, language) {
   }
 }
 
+export const testFilePattern = /\.(test|spec)\.[cm]?[tj]sx?$/;
+
 function testSubjects(directory, changed, label) {
   const tests = changed.filter(
-    (file) => /\.(test|spec)\.[tj]sx?$/.test(file) && existsSync(path.join(directory, file)),
+    (file) => testFilePattern.test(file) && existsSync(path.join(directory, file)),
   );
   if (!tests.length) return [];
   const configFile = path.join(directory, '.check-depcruise.cjs');
