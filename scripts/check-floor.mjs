@@ -27,7 +27,7 @@ import { pathToFileURL } from 'node:url';
 
 export const root = process.cwd();
 export const output = path.join(root, 'reports/checks');
-export function run(command, args, cwd = root, capture = true) {
+export function run(command, args, cwd = root, capture = true, trim = true) {
   const result = spawnSync(command, args, {
     cwd,
     encoding: 'utf8',
@@ -39,7 +39,7 @@ export function run(command, args, cwd = root, capture = true) {
       `${command} ${args.join(' ')} failed (${result.status}): ${result.error ?? result.stdout ?? ''}`,
     );
   }
-  return result.stdout?.trim() ?? '';
+  return (trim ? result.stdout?.trim() : result.stdout) ?? '';
 }
 export function save(name, value) {
   mkdirSync(output, { recursive: true });
@@ -57,6 +57,13 @@ export function compare(base, tip, label) {
   if (added.length) throw new Error(`${label}: ${added.length} new findings\n${added.join('\n')}`);
   console.log(`${label}: no new findings (${base.length} base, ${tip.length} tip).`);
 }
+// NUL-separated and untrimmed: git quotes non-ASCII paths in newline output.
+export function changedPaths(base, cwd = root) {
+  const list = (args) => run('git', args, cwd, true, false).split('\0');
+  const changed = list(['diff', '-z', '--name-only', '--no-renames', base, '--']);
+  const untracked = list(['ls-files', '-z', '--others', '--exclude-standard']);
+  return [...new Set([...changed, ...untracked].filter(Boolean))];
+}
 export function snapshot() {
   const ref = process.env.BASE || 'origin/main';
   const base = run('git', ['merge-base', ref, 'HEAD']);
@@ -65,13 +72,7 @@ export function snapshot() {
   try {
     run('git', ['worktree', 'add', '--detach', directory, base]);
     symlinkSync(path.join(root, 'node_modules'), path.join(directory, 'node_modules'), 'dir');
-    const changed = run('git', ['diff', '--name-only', '--no-renames', base, '--']);
-    const untracked = run('git', ['ls-files', '--others', '--exclude-standard']);
-    return {
-      directory,
-      base,
-      changed: [...new Set(`${changed}\n${untracked}`.split('\n').filter(Boolean))],
-    };
+    return { directory, base, changed: changedPaths(base) };
   } catch (error) {
     cleanup(directory);
     throw error;
@@ -152,74 +153,144 @@ async function mutationRun(directory, selected, label) {
 }
 export function typescriptFull(changed) {
   return changed.some((file) =>
-    /^(src\/test\/|src\/test-utils\/|vitest\.config\.|stryker\.config\.|scripts\/check-floor\.mjs$)/.test(
-      file,
-    ),
+    /^(src\/test\/|vitest\.config\.|stryker\.config\.|scripts\/check-floor\.mjs$)/.test(file),
   );
+}
+
+// Stryker reads mutate entries as globs without dotfiles, and the configs match
+// only .ts/.tsx, so such paths would silently escape both floors.
+export function assertSelectablePaths(changed) {
+  for (const file of changed) {
+    if (!/^src(-tauri\/src)?\//.test(file)) continue;
+    const unsafe =
+      !/^[A-Za-z0-9._/-]+$/.test(file) ||
+      file.split('/').some((part) => part.startsWith('.')) ||
+      (file.startsWith('src/') &&
+        !testFilePattern.test(file) &&
+        /\.[cm]?[jt]sx?$/.test(file) &&
+        !/\.tsx?$/.test(file));
+    if (unsafe) throw new Error(`Changed path cannot be selected by the floors: ${file}`);
+  }
 }
 
 // Scan the changed source in both trees, including tests and zero-mutant files.
 // Configuration exclusions are owner-reviewed; source directives cannot add debt.
+// Rust: proc-macro2 reads U+0085, U+200E and U+200F as whitespace, and
+// cargo-mutants skips any attribute path ending in `test`, every macro_rules!
+// body and every unsafe fn.
 export function assertNoSourceSuppressions(state, language) {
   const tipDirectory = state.tipDirectory ?? root;
   const trivia = String.raw`(?:\s|/\*[\s\S]*?\*/|//[^\n]*(?:\n|$))*`;
-  const pattern =
+  const checks =
     language === 'rust'
-      ? new RegExp(`mutants${trivia}::${trivia}(?:r#)?skip`)
-      : /Stryker\s+disable/;
-  const accepts = language === 'rust' ? /^src-tauri\/.*\.rs$/ : /^src\/.*\.[cm]?[jt]sx?$/;
-  for (const file of state.changed.filter((file) => accepts.test(file))) {
+      ? [
+          [
+            /^src-tauri\/.*\.rs$/,
+            new RegExp(
+              `mutants${trivia}::${trivia}(?:r#)?skip|\\b(?:r#)?(?:rust_analyzer|miri|clippy|rustfmt|diagnostic)${trivia}::${trivia}(?:r#)?test\\b`,
+            ),
+            'Source mutation suppression added',
+          ],
+          [
+            /^src-tauri\/src\/.*\.rs$/,
+            new RegExp(
+              `\\bmacro_rules${trivia}!|\\bunsafe${trivia}(?:extern${trivia}(?:"[^"]*"${trivia})?)?fn\\b`,
+            ),
+            'Code hidden from cargo-mutants (macro_rules! or unsafe fn) added',
+          ],
+        ]
+      : [[/^src\/.*\.[cm]?[jt]sx?$/, /Stryker\s+disable/, 'Source mutation suppression added']];
+  const read = (filename) =>
+    existsSync(filename)
+      ? readFileSync(filename, 'utf8').replace(/[\u0085\u200e\u200f]/g, ' ')
+      : '';
+  for (const file of state.changed.filter((file) =>
+    checks.some(([accepts]) => accepts.test(file)),
+  )) {
     const filename = path.join(tipDirectory, file);
     if (!existsSync(filename)) continue;
+    const current = read(filename);
+    const previous = read(path.join(state.directory, file));
     const added = existsSync(path.join(state.directory, file))
       ? run('git', ['diff', '--no-ext-diff', '--unified=0', state.base || 'HEAD', '--', file])
           .split('\n')
           .filter((line) => line.startsWith('+') && !line.startsWith('+++'))
           .map((line) => line.slice(1))
           .join('\n')
-      : readFileSync(filename, 'utf8');
-    const current = readFileSync(filename, 'utf8');
-    const previous = existsSync(path.join(state.directory, file))
-      ? readFileSync(path.join(state.directory, file), 'utf8')
-      : '';
-    const count = (source) => [...source.matchAll(new RegExp(pattern.source, 'g'))].length;
-    if (pattern.test(added) || count(current) > count(previous)) {
-      throw new Error(
-        `Source mutation suppression added in ${file}; use the owned mutation configuration`,
-      );
+          .replace(/[\u0085\u200e\u200f]/g, ' ')
+      : current;
+    for (const [accepts, pattern, message] of checks) {
+      if (!accepts.test(file)) continue;
+      const count = (source) => [...source.matchAll(new RegExp(pattern.source, 'g'))].length;
+      if (pattern.test(added) || count(current) > count(previous)) {
+        throw new Error(`${message} in ${file}; use the owned mutation configuration`);
+      }
     }
   }
 }
 
 export const testFilePattern = /\.(test|spec)\.[cm]?[tj]sx?$/;
 
-function testSubjects(directory, changed, label) {
-  const tests = changed.filter(
-    (file) => testFilePattern.test(file) && existsSync(path.join(directory, file)),
-  );
-  if (!tests.length) return [];
+function dependencyGraph(directory, entries, label) {
   const configFile = path.join(directory, '.check-depcruise.cjs');
   writeFileSync(
     configFile,
     `module.exports = { options: {
     doNotFollow: { path: 'node_modules' },
-    tsConfig: { fileName: 'tsconfig.json' }, tsPreCompilationDeps: true,
-    enhancedResolveOptions: { extensions: ['.ts', '.tsx', '.js', '.json'] }
+    tsConfig: { fileName: 'tsconfig.json' }, tsPreCompilationDeps: true
   } };\n`,
   );
   try {
     const graph = JSON.parse(
       run(
         path.join(root, 'node_modules/.bin/depcruise'),
-        [...tests, '--config', configFile, '--output-type', 'json'],
+        [...entries, '--config', configFile, '--output-type', 'json'],
         directory,
       ),
     );
-    save(`mutation-test-graph-${label}.json`, graph);
-    return reachableSubjects(graph, tests);
+    save(`mutation-${label}.json`, graph);
+    return graph;
   } finally {
     rmSync(configFile, { force: true });
   }
+}
+
+export function testSubjects(directory, changed, label) {
+  const tests = changed.filter(
+    (file) => testFilePattern.test(file) && existsSync(path.join(directory, file)),
+  );
+  if (!tests.length) return [];
+  return reachableSubjects(dependencyGraph(directory, tests, `test-graph-${label}`), tests);
+}
+
+// Changed test utilities count as shared infrastructure only when a Vitest
+// entry (a test, a setup file or anything under src/test/) imports them.
+export function vitestReaches(directory, files, label) {
+  const skip = /(^|\/)(node_modules|dist|src-tauri|reports|storybook-static|\.git|\.stryker-tmp)$/;
+  const entries = globSync(
+    ['**/*.{test,spec}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}', 'src/test/**/*.*'],
+    {
+      cwd: directory,
+      exclude: (entry) => skip.test(entry),
+    },
+  );
+  for (const config of globSync('vitest.config.*', { cwd: directory })) {
+    const source = readFileSync(path.join(directory, config), 'utf8');
+    if (!source.includes('setupFiles')) continue;
+    const list = /setupFiles\s*:\s*(\[[^\]]*\]|'[^']*'|"[^"]*")/.exec(source);
+    const literals = [...(list?.[1] ?? '').matchAll(/'([^']*)'|"([^"]*)"/g)];
+    if (!literals.length) return true;
+    for (const [, single, double] of literals) {
+      entries.push(path.relative(directory, path.resolve(directory, single ?? double)));
+    }
+  }
+  const existing = [...new Set(entries)].filter((file) => existsSync(path.join(directory, file)));
+  if (!existing.length) return false;
+  const reached = reachableSubjects(
+    dependencyGraph(directory, existing, `vitest-graph-${label}`),
+    existing,
+  );
+  return files.some((file) => reached.has(file));
 }
 
 export function reachableSubjects(graph, tests) {
@@ -231,6 +302,8 @@ export function reachableSubjects(graph, tests) {
     if (!entry) throw new Error(`Missing dependency graph module: ${file}`);
     visited.add(file);
     for (const dependency of entry.dependencies) {
+      // A bare specifier is a package, never an application subject.
+      if (dependency.couldNotResolve && !/^(\.|\/|@\/)/.test(dependency.module)) continue;
       if (dependency.couldNotResolve)
         throw new Error(`Unresolved test dependency: ${file} -> ${dependency.module}`);
       if (dependency.resolved?.startsWith('src/')) visit(dependency.resolved);
@@ -241,16 +314,22 @@ export function reachableSubjects(graph, tests) {
 }
 
 export async function selectMutationSubjects(state) {
+  const tipDirectory = state.tipDirectory ?? root;
   const allBase = await subjects(state.directory);
-  const allTip = await subjects(root);
-  const full = typescriptFull(state.changed);
+  const allTip = await subjects(tipDirectory);
+  const utilities = state.changed.filter((file) => file.startsWith('src/test-utils/'));
+  const full =
+    typescriptFull(state.changed) ||
+    (utilities.length > 0 &&
+      (vitestReaches(state.directory, utilities, 'base') ||
+        vitestReaches(tipDirectory, utilities, 'tip')));
   const selected = new Set(
     full
       ? [...allBase, ...allTip]
       : [
           ...state.changed,
           ...testSubjects(state.directory, state.changed, 'base'),
-          ...testSubjects(root, state.changed, 'tip'),
+          ...testSubjects(tipDirectory, state.changed, 'tip'),
         ],
   );
   return {
@@ -261,6 +340,7 @@ export async function selectMutationSubjects(state) {
 }
 
 async function mutationFloor(state) {
+  assertSelectablePaths(state.changed);
   assertNoSourceSuppressions(state, 'typescript');
   const { full, base, tip } = await selectMutationSubjects(state);
   save('mutation-subjects.json', { baseCommit: state.base, full, base, tip });

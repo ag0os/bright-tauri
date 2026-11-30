@@ -13,6 +13,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   assertNoSourceSuppressions,
+  assertSelectablePaths,
   cleanup,
   compare,
   output,
@@ -120,8 +121,15 @@ function separateRustTestNames(directory) {
   for (const file of globSync('src/**/*.rs', { cwd: path.join(directory, 'src-tauri') })) {
     const source = readFileSync(path.join(directory, 'src-tauri', file), 'utf8');
     // Conservative external test module discovery, including custom #[path].
-    for (const match of source.matchAll(/((?:#\[[^\]]*\]\s*)+)mod\s+(\w+)\s*;/g)) {
-      if (!/#\[\s*cfg\s*\(\s*test\s*\)\s*\]/.test(match[1])) continue;
+    // Attributes may interleave with comments and precede any visibility; any
+    // cfg mentioning test, such as all(test, ...), counts.
+    const trivia = String.raw`(?:\s|/\*[\s\S]*?\*/|//[^\n]*(?:\n|$))*`;
+    const declaration = new RegExp(
+      `((?:#\\[[^\\]]*\\]${trivia})+)(?:pub${trivia}(?:\\([^)]*\\)${trivia})?)?mod${trivia}(?:r#)?(\\w+)${trivia};`,
+      'g',
+    );
+    for (const match of source.matchAll(declaration)) {
+      if (!/#\[\s*cfg\s*\([^\]]*\btest\b/.test(match[1])) continue;
       names.add(match[2]);
       const custom = /#\[\s*path\s*=\s*"([^"]+)"\s*\]/.exec(match[1]);
       if (custom) names.add(path.basename(custom[1], '.rs'));
@@ -160,6 +168,7 @@ export function rustFull(state) {
   });
 }
 function rustFloor(state) {
+  assertSelectablePaths(state.changed);
   assertNoSourceSuppressions(state, 'rust');
   const all = (directory) =>
     [...globSync('src/**/*.rs', { cwd: path.join(directory, 'src-tauri') })].sort();

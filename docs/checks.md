@@ -6,18 +6,37 @@ drift checking, in that order. Floors are invoked by script path, not package
 script indirection. `BASE` selects the reference for `git merge-base`
 (default `origin/main`). Fetch that reference and enough history first. Local
 checks include tracked working edits and untracked files, not only HEAD.
+Changed paths are listed NUL-separated, so git's quoting of non-ASCII names
+never reaches the selection. Before either mutation floor selects anything, a
+changed path under `src/` or `src-tauri/src/` fails the gate when it has a
+character outside `A-Za-z0-9._/-`, a dot-prefixed segment, or (for a non-test
+file under `src/`) a JS or TS module extension other than `.ts` or `.tsx`.
+Stryker reads its `mutate` entries as globs without dotfiles and the configs
+match only `.ts`/`.tsx`, so such a path would otherwise leave the floor
+silently. No tracked path trips the guard today; rename the file or extend the
+owned configuration and the guard together.
 
 `npm run check:mutation` selects changed files under the Stryker configuration's
 mutate globs. Changed test/spec files select application subjects they import,
 directly or transitively, using dependency-cruiser on both base and tip. Test
 recognition includes Vitest module extensions such as `.mts`, `.cts`, `.mjs`,
 and `.cjs`, as well as ordinary TS/TSX and JS/JSX tests. Deleted
-tests retain their base imports. Unresolved imports fail closed. The graph uses
-TypeScript paths and includes type imports, without the health graph's test
-exclusions. Graph reports are retained alongside mutation reports.
+tests retain their base imports. The graph resolves with dependency-cruiser's
+default extensions. An unresolved relative or `@/` import fails closed; an
+unresolved bare package specifier is skipped, since a package is never an app
+subject and the base tree runs on the tip's `node_modules`. A new path alias
+other than `@/` would be treated as a package until this rule names it. The
+graph uses TypeScript paths and includes type imports, without the health
+graph's test exclusions. Graph reports are retained alongside mutation reports.
 
-Changes under `src/test/` or `src/test-utils/`, `vitest.config.*`,
-`stryker.config.*`, and `scripts/check-floor.mjs` select every TypeScript subject.
+Changes under `src/test/`, `vitest.config.*`, `stryker.config.*`, and
+`scripts/check-floor.mjs` select every TypeScript subject. A change under
+`src/test-utils/` selects every subject only when a Vitest entry reaches it in
+base or tip: any test file in the tree, any file under `src/test/`, or a
+`setupFiles` literal in `vitest.config.*` (a `setupFiles` the gate cannot read
+selects every subject). A file only Storybook loads, such as
+`src/test-utils/tauriMocks.ts` today, selects nothing, because Stryker excludes
+`src/test-utils/` from its subjects.
 Package manifests and other floor scripts do not trigger full TypeScript runs. Base
 and tip subjects are written to `reports/checks/mutation-subjects.json` and
 printed before execution. Removed or renamed subjects fail closed and require
@@ -29,7 +48,13 @@ so existing runner failures do not masquerade as killed mutants or hide new surv
 Ignored mutants are also findings, in a separate category. New source directives
 containing `Stryker disable` or `mutants::skip` (including spaced and multiline
 Rust paths, inter-token comments and cfg_attr forms) fail before mutation, even in tests or files with
-zero mutants. This conservative text check can also reject examples in strings
+zero mutants. The Rust scan reads U+0085, U+200E and U+200F as spaces, as
+proc-macro2 does, and also rejects an added tool-namespace test attribute
+(`rust_analyzer`, `miri`, `clippy`, `rustfmt` or `diagnostic`, then `::test`),
+because cargo-mutants skips any function whose attribute path ends in `test`.
+As a proposal the owner has not settled, an added `macro_rules!` or `unsafe fn`
+under `src-tauri/src` also fails: cargo-mutants generates no mutants inside
+either, and neither exists there today. This conservative text check can also reject examples in strings
 or comments. Suppressions belong only in the owned `stryker.config.mjs` or
 `src-tauri/.cargo/mutants.toml`, under owner review. Identity uses path, mutator, original source span,
 replacement, and trimmed containing lines, with occurrence counts for duplicates.
@@ -83,8 +108,11 @@ Install `cargo install cargo-mutants --version 27.1.0 --locked` and Rust 1.99.0.
 changed Rust source files; changes to Cargo manifests, build setup, `.cargo`,
 or external tests select all Rust files. Separate test modules under `src`
 (named test/tests, test directories, `_test.rs`/`_tests.rs`/`.test.rs`, or files
-with an inner `#![cfg(test)]`, plus external `#[cfg(test)] mod` declarations
-including custom `#[path]` filenames) also conservatively select all sources. Both trees
+with an inner `#![cfg(test)]`, plus external `mod name;` declarations under a
+`#[cfg(...)]` that mentions `test`, with any visibility, comments between the
+attributes and `mod`, and custom `#[path]` filenames) also conservatively
+select all sources. A `cfg(not(test))` module counts too, erring toward a full
+run. Both trees
 are inspected, so deleting a separate test still selects its subjects. Embedded
 tests select their containing source through the ordinary changed-file rule.
 There is no Rust import resolver installed; separate test selection is broader
@@ -141,3 +169,52 @@ Open policies retained from the initial gate: one job without a matrix; Rust
 manifest full triggers and fail-closed timeouts; context-sensitive identities,
 duplicate limits and nondeterministic mutation outcomes; removed/renamed subjects
 requiring review; package/Vitest ownership. No retry or removal allowlist is added.
+
+## Open items
+
+**Rust embedded tests.** Every Rust test in the tree today is an inline
+`#[cfg(test)] mod tests { ... }`, and there is no `src-tauri/tests/`. An edit to
+such a module selects only its own file, so deleting or weakening the tests in
+`commands/story.rs` does not compare the services and repositories they
+exercise (for example `services/story_service.rs`, which has no tests of its
+own). This is within the ruling's letter ("where a test file is separate").
+Options for the owner: a full Rust run for any hunk inside a `cfg(test)`
+module (sound, unmeasured cost on most Rust PRs; full selection was about 20
+minutes locally); selecting every source under each `use crate::<module>` the
+changed test module imports (about 15 lines, conservative per module, does not
+follow callees); or leave as is.
+
+**Base-side StoryEditor flake in this PR's runs.** main's
+`StoryEditor.test.tsx` asserts mount counts synchronously; this PR wraps them in
+`waitFor`. The base tree always runs main's version, so in this PR's own runs
+base mutant `StoryEditor.tsx:97` (`[storyId]` to `[]`) can flip from Killed to
+Survived and cause a false red. After merge every base contains the repaired
+test. A red on that one mutant is rerun-worthy, or the test hardening can land
+on main first as its own small PR.
+
+**Gate tests pinned to live files.** Two gate regression tests read the real
+tree: `LRUCache.test.ts` must select exactly `src/shared/utils/LRUCache.ts`, and
+`src-tauri/src/models/story.rs` must not be a full Rust trigger. Renaming
+either file fails the gate tests loudly and needs an owner edit to
+`scripts/check-*`. Isolating them needs the module-level `root` threaded
+through `rustFull` and the subject listing.
+
+**Closure size for broad tests.** A test-only edit selects its whole import
+closure. `src/App.test.tsx` reaches 54 of 64 subjects, close to a full run; the
+47-second test-only measurement is the smallest closure, not the typical one.
+
+**knip tags.** knip 6.45.1 always ignores exports tagged `@public`, `@beta` or
+`@alias`, and the health floor has no tag scan. None exist in `src/` today.
+Adding `@(public|beta|alias)\b` to the TypeScript scan would be a one-line
+fail-closed rule if the owner wants it.
+
+**Unrecorded proofs.** No hosted run of this gate revision exists yet, and
+GitHub's parsing of `.github/CODEOWNERS` is unverified beyond the local
+fixture. A real separate Rust test file, a real Stryker run producing Ignored,
+and a same-configuration Rust neutralisation run are also unrecorded; the
+gate's unit tests cover their logic.
+
+**Rust code without mutants.** The `macro_rules!` and `unsafe fn` rule above is
+a proposal. If the owner rejects it, both stay open residuals: new code inside
+either is invisible to cargo-mutants.
+

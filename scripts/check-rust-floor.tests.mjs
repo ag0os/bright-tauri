@@ -79,3 +79,34 @@ test('CHECKS-001 custom external Rust test module remains selected after deletio
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('CHECKS-001 separate Rust test modules with visibility, comments and compound cfg select all sources', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { rustFull } = await import('./check-rust-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-rust-test-modules-'));
+  try {
+    mkdirSync(path.join(directory, 'src-tauri/src'), { recursive: true });
+    writeFileSync(
+      path.join(directory, 'src-tauri/src/lib.rs'),
+      [
+        '#[cfg(test)]\npub mod test_support;',
+        '#[cfg(test)]\npub(crate) mod fixtures;',
+        '#[cfg(test)]\n// shared helpers\nmod helpers;',
+        '/// Docs.\n#[cfg(test)]\n/* scoped */ pub(in crate::a) mod scoped;',
+        '#[cfg(all(test, feature = "x"))]\nmod featured;',
+        'pub mod plain;',
+        '#[cfg(feature = "contest")]\nmod contested;',
+      ].join('\n'),
+    );
+    for (const name of ['test_support', 'fixtures', 'helpers', 'scoped', 'featured']) {
+      assert.equal(rustFull({ directory, changed: [`src-tauri/src/${name}.rs`] }), true, name);
+    }
+    for (const name of ['plain', 'contested']) {
+      assert.equal(rustFull({ directory, changed: [`src-tauri/src/${name}.rs`] }), false, name);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
