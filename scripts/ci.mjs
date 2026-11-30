@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -19,6 +20,8 @@ run('node', [
   'scripts/check-health-floor.tests.mjs',
   'scripts/check-rust-floor.tests.mjs',
 ]);
+// The gate unit tests write into reports/checks; keep only the floors' evidence.
+rmSync(new URL('../reports/checks/', import.meta.url), { recursive: true, force: true });
 run('node', ['scripts/check-health-floor.mjs']);
 run('node', ['scripts/check-rust-floor.mjs']);
 run('node', ['scripts/check-floor.mjs']);
