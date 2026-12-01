@@ -181,3 +181,42 @@ test('CHECKS-001 Rust test module detection reads tokens, not text spans', async
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('CHECKS-001 an escaped #[path] string makes the parent unreadable, so every Rust change selects all', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { rustFull } = await import('./check-rust-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-rust-test-modules-'));
+  try {
+    mkdirSync(path.join(directory, 'src-tauri/src'), { recursive: true });
+    for (const literal of ['"\\x61ctual.rs"', '"\\u{61}ctual.rs"', '"act\\\n    ual.rs"']) {
+      writeFileSync(
+        path.join(directory, 'src-tauri/src/lib.rs'),
+        `#[cfg(test)]\n#[path = ${literal}]\nmod support;\n`,
+      );
+      for (const file of ['actual.rs', 'unrelated.rs']) {
+        assert.equal(
+          rustFull({ directory, changed: [`src-tauri/src/${file}`] }),
+          true,
+          `${literal} ${file}`,
+        );
+      }
+    }
+    // Raw and plain strings carry no escapes and keep their exact target only.
+    for (const literal of ['r"actual.rs"', 'r#"actual.rs"#', '"actual.rs"']) {
+      writeFileSync(
+        path.join(directory, 'src-tauri/src/lib.rs'),
+        `#[cfg(test)]\n#[path = ${literal}]\nmod support;\n// "escapes elsewhere \\x61 are fine"\nconst S: &str = "\\x61";\n`,
+      );
+      assert.equal(rustFull({ directory, changed: ['src-tauri/src/actual.rs'] }), true, literal);
+      assert.equal(
+        rustFull({ directory, changed: ['src-tauri/src/unrelated.rs'] }),
+        false,
+        literal,
+      );
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

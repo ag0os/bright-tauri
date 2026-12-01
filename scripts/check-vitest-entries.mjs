@@ -1,6 +1,6 @@
 /**
  * Writes the Vitest entry files of one tree (test files, setupFiles and
- * globalSetup of every project), as Vitest itself resolves them, to a JSON file.
+ * globalSetup of the root project and every project), as Vitest itself resolves them, to a JSON file.
  * Usage: node scripts/check-vitest-entries.mjs <tree> <output.json>
  * Any load error or unexpected shape exits non-zero; the caller then selects
  * every subject.
@@ -22,7 +22,10 @@ try {
     return list;
   };
   const tests = (await vitest.globTestSpecifications()).map((spec) => spec.moduleId);
-  const setups = vitest.projects.flatMap((project) => [
+  // Vitest runs the root project's globalSetup even when it is not one of the
+  // listed projects, so read the root alongside them.
+  const projects = new Set([vitest.getRootProject(), ...vitest.projects]);
+  const setups = [...projects].flatMap((project) => [
     ...strings(project.config.setupFiles, 'setupFiles'),
     ...strings(project.config.globalSetup, 'globalSetup'),
   ]);

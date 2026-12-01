@@ -150,7 +150,9 @@ function rustTokens(source) {
       index = pattern.lastIndex;
       if (type === 'string') {
         const raw = /^[bc]?r(#*)"([\s\S]*)"\1$/u.exec(match[0]);
-        tokens.push({ type, value: raw ? raw[2] : match[0].replace(/^[bc]?"|"$/gu, '') });
+        const value = raw ? raw[2] : match[0].replace(/^[bc]?"|"$/gu, '');
+        // Escapes are not decoded; an escaped string's value is not its text.
+        tokens.push({ type, value, escaped: !raw && value.includes('\\') });
       } else if (type === 'ident') tokens.push({ type, value: match[0].replace(/^r#/u, '') });
       else if (type !== 'space' && type !== 'comment') tokens.push({ type, value: match[0] });
       continue next;
@@ -223,7 +225,8 @@ function rustTestModules(source) {
           for (let at = 0; at < attribute.length; at++) {
             if (!is(attribute[at], 'ident', 'path') || !is(attribute[at + 1], 'punct', '='))
               continue;
-            if (!is(attribute[at + 2], 'string')) throw new Error('Unreadable module path');
+            if (!is(attribute[at + 2], 'string') || attribute[at + 2].escaped)
+              throw new Error('Unreadable module path');
             names.add(path.basename(attribute[at + 2].value, '.rs'));
           }
         }

@@ -36,7 +36,8 @@ when a Vitest entry reaches it in base or tip. The entries come from Vitest
 itself: `scripts/check-vitest-entries.mjs` loads each tree's config with
 `createVitest` from `vitest/node` (tip's Vitest, logging silent, no watcher)
 and lists the test files under the configured `include` and `exclude`, plus
-`setupFiles` and `globalSetup`, for every project. Any expression form Vitest
+`setupFiles` and `globalSetup` for the root project and every project (Vitest
+runs the root `globalSetup` even when `projects` lists only others). Any expression form Vitest
 accepts is therefore read as Vitest reads it. A load error, a shape other than
 strings, or an entry that is missing or outside the tree selects every subject.
 Loading took about 4.5 seconds on the tip tree here (Vitest's test glob walks
@@ -129,8 +130,10 @@ lifetimes). Attributes, `mod name;` items, `#[path]` values and cfg predicates
 come from its tokens: any `test` identifier in a `cfg` or `cfg_attr` attribute
 counts (a `"test"` string does not), and every `path = "..."` in the attribute
 list, including inside `cfg_attr`, names a target. A file the lexer cannot read,
-with unbalanced brackets, or with a non-string `path` value makes every changed
-Rust source select all.
+with unbalanced brackets, or with a `path` value that is not a string or is a
+non-raw string containing any backslash escape (the gate does not decode
+escapes, so `"\x61ctual.rs"` would name the wrong file) makes every changed
+Rust source select all. Raw strings carry no escapes and are read as written.
 Both trees
 are inspected, so deleting a separate test still selects its subjects. Embedded
 tests select their containing source through the ordinary changed-file rule.

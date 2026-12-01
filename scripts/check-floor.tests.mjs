@@ -521,3 +521,21 @@ test('CHECKS-002 the unsafe fn proposal recognises any Rust identifier start', a
     rmSync(tipDirectory, { recursive: true, force: true });
   }
 });
+
+test('CHECKS-001 the root project globalSetup counts when projects are configured', async () => {
+  const { rmSync } = await import('node:fs');
+  const { vitestReaches } = await import('./check-floor.mjs');
+  const directory = await fixture({
+    'src/test-utils/shared.ts': 'export const shared = 1;\n',
+    'support/global.ts': "import '../src/test-utils/shared';\nexport default () => {};\n",
+    'pa/a.test.ts': 'export {};\n',
+    'vitest.config.ts':
+      "export default { test: { globalSetup: ['./support/global.ts'], projects: [{ test: { name: 'pa', include: ['pa/**/*.test.ts'] } }] } };\n",
+  });
+  try {
+    assert.equal(vitestReaches(directory, ['src/test-utils/shared.ts'], 'fixture'), true);
+    assert.equal(vitestReaches(directory, ['src/test-utils/unused.ts'], 'fixture'), false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
