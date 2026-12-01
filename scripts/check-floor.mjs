@@ -1,0 +1,402 @@
+/**
+ * Mutation floor identity: path + mutator + exact original span + replacement +
+ * the source line(s) containing the span, with outer whitespace trimmed. Compare
+ * occurrence counts of bad outcomes (Survived and NoCoverage together, runtime
+ * errors separately), not IDs
+ * or line numbers. Inserting lines above a mutant does not change its identity.
+ * Editing its context can conservatively report old debt as new. Identical
+ * duplicate expressions on identical lines are indistinguishable: one repaired
+ * duplicate can mask one newly surviving duplicate. Counts limit, not eliminate,
+ * that false negative. Renames/removals of selected subjects fail closed.
+ * Reports and subject manifests are retained under reports/checks for inspection.
+ */
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  globSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export const root = process.cwd();
+export const output = path.join(root, 'reports/checks');
+export function run(command, args, cwd = root, capture = true, trim = true) {
+  const result = spawnSync(command, args, {
+    cwd,
+    encoding: 'utf8',
+    stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (result.error || result.status !== 0) {
+    throw new Error(
+      `${command} ${args.join(' ')} failed (${result.status}): ${result.error ?? result.stdout ?? ''}`,
+    );
+  }
+  return (trim ? result.stdout?.trim() : result.stdout) ?? '';
+}
+export function save(name, value) {
+  mkdirSync(output, { recursive: true });
+  writeFileSync(path.join(output, name), `${JSON.stringify(value, null, 2)}\n`);
+}
+export function compare(base, tip, label) {
+  const counts = new Map();
+  for (const key of base) counts.set(key, (counts.get(key) ?? 0) + 1);
+  const added = [];
+  for (const key of tip) {
+    if (counts.get(key)) counts.set(key, counts.get(key) - 1);
+    else added.push(key);
+  }
+  save(`${label}-new.json`, added);
+  if (added.length) throw new Error(`${label}: ${added.length} new findings\n${added.join('\n')}`);
+  console.log(`${label}: no new findings (${base.length} base, ${tip.length} tip).`);
+}
+// NUL-separated and untrimmed: git quotes non-ASCII paths in newline output.
+export function changedPaths(base, cwd = root) {
+  const list = (args) => run('git', args, cwd, true, false).split('\0');
+  const changed = list(['diff', '-z', '--name-only', '--no-renames', base, '--']);
+  const untracked = list(['ls-files', '-z', '--others', '--exclude-standard']);
+  return [...new Set([...changed, ...untracked].filter(Boolean))];
+}
+export function snapshot() {
+  const ref = process.env.BASE || 'origin/main';
+  const base = run('git', ['merge-base', ref, 'HEAD']);
+  console.log(`Floor base: ${base} (merge-base with ${ref})`);
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-checks-'));
+  try {
+    run('git', ['worktree', 'add', '--detach', directory, base]);
+    symlinkSync(path.join(root, 'node_modules'), path.join(directory, 'node_modules'), 'dir');
+    return { directory, base, changed: changedPaths(base) };
+  } catch (error) {
+    cleanup(directory);
+    throw error;
+  }
+}
+export function cleanup(directory) {
+  run('git', ['worktree', 'remove', '--force', directory]);
+}
+async function subjects(directory) {
+  const config = (await import(pathToFileURL(path.join(directory, 'stryker.config.mjs')).href))
+    .default;
+  const positive = config.mutate.filter((pattern) => !pattern.startsWith('!'));
+  const exclude = config.mutate.filter((pattern) => pattern.startsWith('!')).map((p) => p.slice(1));
+  return [...globSync(positive, { cwd: directory, exclude })].sort();
+}
+export function badMutants(report) {
+  const result = [];
+  for (const [file, entry] of Object.entries(report.files)) {
+    const lines = entry.source.split('\n');
+    const offset = ({ line, column }) =>
+      lines.slice(0, line - 1).reduce((n, s) => n + s.length + 1, 0) + column - 1;
+    for (const mutant of entry.mutants) {
+      if (!['Survived', 'NoCoverage', 'RuntimeError', 'Ignored'].includes(mutant.status)) continue;
+      const { start, end } = mutant.location;
+      result.push(
+        JSON.stringify([
+          file,
+          mutant.mutatorName,
+          entry.source.slice(offset(start), offset(end)),
+          mutant.replacement,
+          lines
+            .slice(start.line - 1, end.line)
+            .join('\n')
+            .trim(),
+          ['RuntimeError', 'Ignored'].includes(mutant.status) ? mutant.status : 'Uncaught',
+        ]),
+      );
+    }
+  }
+  return result;
+}
+async function mutationRun(directory, selected, label) {
+  if (!selected.length) return [];
+  const configFile = path.join(directory, '.check-stryker.config.mjs');
+  const report = path.join(output, `mutation-${label}.json`);
+  rmSync(report, { force: true });
+  writeFileSync(
+    configFile,
+    `import config from './stryker.config.mjs';\nexport default { ...config, mutate: ${JSON.stringify(selected)}, incremental: false, reporters: ['clear-text', 'json'], jsonReporter: { fileName: ${JSON.stringify(report)} }, thresholds: { break: 0 } };\n`,
+  );
+  try {
+    const start = performance.now();
+    run(path.join(root, 'node_modules/.bin/stryker'), ['run', configFile], directory, false);
+    console.log(`Mutation ${label}: ${((performance.now() - start) / 1000).toFixed(2)}s`);
+    const data = JSON.parse(readFileSync(report, 'utf8'));
+    // Stryker omits files with zero generated mutants (for example barrels).
+    // Selection manifests and source existence, not report entries, prove subjects.
+    for (const file of selected) readFileSync(path.join(directory, file), 'utf8');
+    const pending = Object.values(data.files)
+      .flatMap((entry) => entry.mutants)
+      .filter(
+        (m) =>
+          ![
+            'Killed',
+            'Survived',
+            'NoCoverage',
+            'Timeout',
+            'CompileError',
+            'Ignored',
+            'RuntimeError',
+          ].includes(m.status),
+      );
+    if (pending.length) throw new Error('Incomplete mutation results');
+    return badMutants(data);
+  } finally {
+    rmSync(configFile, { force: true });
+  }
+}
+export function typescriptFull(changed) {
+  return changed.some((file) =>
+    /^(src\/test\/|vitest\.config\.|stryker\.config\.|scripts\/check-(floor|vitest-entries)\.mjs$)/.test(
+      file,
+    ),
+  );
+}
+
+// Stryker reads mutate entries as globs without dotfiles, and the configs match
+// only .ts/.tsx, so such paths would silently escape both floors.
+export function assertSelectablePaths(changed) {
+  for (const file of changed) {
+    if (!/^src(-tauri\/src)?\//.test(file)) continue;
+    const unsafe =
+      !/^[A-Za-z0-9._/-]+$/.test(file) ||
+      file.split('/').some((part) => part.startsWith('.')) ||
+      (file.startsWith('src/') &&
+        !testFilePattern.test(file) &&
+        /\.[cm]?[jt]sx?$/.test(file) &&
+        !/\.tsx?$/.test(file));
+    if (unsafe) throw new Error(`Changed path cannot be selected by the floors: ${file}`);
+  }
+}
+
+// Scan the changed source in both trees, including tests and zero-mutant files.
+// Configuration exclusions are owner-reviewed; source directives cannot add debt.
+// Rust: proc-macro2 reads U+0085, U+200E and U+200F as whitespace, and
+// cargo-mutants skips any attribute path ending in `test`, every macro_rules!
+// body and every unsafe fn.
+export function assertNoSourceSuppressions(state, language) {
+  const tipDirectory = state.tipDirectory ?? root;
+  const trivia = String.raw`(?:\s|/\*[\s\S]*?\*/|//[^\n]*(?:\n|$))*`;
+  const checks =
+    language === 'rust'
+      ? [
+          [
+            /^src-tauri\/.*\.rs$/,
+            new RegExp(
+              `mutants${trivia}::${trivia}(?:r#)?skip|\\b(?:r#)?(?:rust_analyzer|miri|clippy|rustfmt|diagnostic)${trivia}::${trivia}(?:r#)?test\\b`,
+            ),
+            'Source mutation suppression added',
+          ],
+          [
+            /^src-tauri\/src\/.*\.rs$/,
+            new RegExp(
+              `\\bmacro_rules${trivia}!|\\bunsafe${trivia}(?:extern${trivia}(?:"[^"]*"${trivia})?)?fn${trivia}(?:r#)?[\\p{XID_Start}_]`,
+              'u',
+            ),
+            'Code hidden from cargo-mutants (macro_rules! or unsafe fn) added',
+          ],
+        ]
+      : [[/^src\/.*\.[cm]?[jt]sx?$/, /Stryker\s+disable/, 'Source mutation suppression added']];
+  const read = (filename) =>
+    existsSync(filename)
+      ? readFileSync(filename, 'utf8').replace(/[\u0085\u200e\u200f]/g, ' ')
+      : '';
+  for (const file of state.changed.filter((file) =>
+    checks.some(([accepts]) => accepts.test(file)),
+  )) {
+    const filename = path.join(tipDirectory, file);
+    if (!existsSync(filename)) continue;
+    const current = read(filename);
+    const previous = read(path.join(state.directory, file));
+    const added = existsSync(path.join(state.directory, file))
+      ? run('git', ['diff', '--no-ext-diff', '--unified=0', state.base || 'HEAD', '--', file])
+          .split('\n')
+          .filter((line) => line.startsWith('+') && !line.startsWith('+++'))
+          .map((line) => line.slice(1))
+          .join('\n')
+          .replace(/[\u0085\u200e\u200f]/g, ' ')
+      : current;
+    for (const [accepts, pattern, message] of checks) {
+      if (!accepts.test(file)) continue;
+      const count = (source) =>
+        [...source.matchAll(new RegExp(pattern.source, `${pattern.flags}g`))].length;
+      if (pattern.test(added) || count(current) > count(previous)) {
+        throw new Error(`${message} in ${file}; use the owned mutation configuration`);
+      }
+    }
+  }
+}
+
+export const testFilePattern = /\.(test|spec)\.[cm]?[tj]sx?$/;
+
+function dependencyGraph(directory, entries, label) {
+  const configFile = path.join(directory, '.check-depcruise.cjs');
+  writeFileSync(
+    configFile,
+    `module.exports = { options: {
+    doNotFollow: { path: 'node_modules' },
+    tsConfig: { fileName: 'tsconfig.json' }, tsPreCompilationDeps: true
+  } };\n`,
+  );
+  try {
+    const graph = JSON.parse(
+      run(
+        path.join(root, 'node_modules/.bin/depcruise'),
+        [...entries, '--config', configFile, '--output-type', 'json'],
+        directory,
+      ),
+    );
+    save(`mutation-${label}.json`, graph);
+    return graph;
+  } finally {
+    rmSync(configFile, { force: true });
+  }
+}
+
+export function testSubjects(directory, changed, label) {
+  const tests = changed.filter(
+    (file) => testFilePattern.test(file) && existsSync(path.join(directory, file)),
+  );
+  if (!tests.length) return [];
+  return reachableSubjects(dependencyGraph(directory, tests, `test-graph-${label}`), tests);
+}
+
+// Changed test utilities count as shared infrastructure only when a Vitest
+// entry imports them. Vitest itself loads each tree's config and lists the
+// entries (test files under its include/exclude, setupFiles and globalSetup of
+// every project); a load error, an unreadable shape or an entry outside the
+// tree selects every subject.
+export function vitestReaches(directory, files, label) {
+  const scratch = mkdtempSync(path.join(tmpdir(), 'bright-vitest-entries-'));
+  let loaded;
+  try {
+    const start = performance.now();
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.join(root, 'scripts/check-vitest-entries.mjs'),
+        directory,
+        path.join(scratch, 'out.json'),
+      ],
+      { cwd: directory, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] },
+    );
+    console.log(`Vitest entries ${label}: ${((performance.now() - start) / 1000).toFixed(2)}s`);
+    if (result.error || result.status !== 0) {
+      console.log(`Vitest config could not be loaded in ${label}; selecting every subject.`);
+      return true;
+    }
+    loaded = JSON.parse(readFileSync(path.join(scratch, 'out.json'), 'utf8'));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  const tree = realpathSync(directory);
+  const entries = [...new Set([...loaded.tests, ...loaded.setups])].map((file) =>
+    path.relative(tree, existsSync(file) ? realpathSync(file) : file),
+  );
+  if (
+    entries.some(
+      (file) =>
+        file.startsWith('..') || path.isAbsolute(file) || !existsSync(path.join(directory, file)),
+    )
+  )
+    return true;
+  if (!entries.length) return false;
+  const reached = reachableSubjects(
+    dependencyGraph(directory, entries, `vitest-graph-${label}`),
+    entries,
+  );
+  return files.some((file) => reached.has(file));
+}
+
+export function reachableSubjects(graph, tests) {
+  const modules = new Map(graph.modules.map((entry) => [entry.source, entry]));
+  const visited = new Set();
+  function visit(file) {
+    if (visited.has(file)) return;
+    const entry = modules.get(file);
+    if (!entry) throw new Error(`Missing dependency graph module: ${file}`);
+    visited.add(file);
+    for (const dependency of entry.dependencies) {
+      // A bare specifier is a package, never an application subject.
+      if (dependency.couldNotResolve && !/^(\.|\/|@\/)/.test(dependency.module)) continue;
+      if (dependency.couldNotResolve)
+        throw new Error(`Unresolved test dependency: ${file} -> ${dependency.module}`);
+      // Follow every local module, including helpers outside src/; callers keep
+      // only mutation subjects from the result.
+      const target = dependency.resolved;
+      if (
+        target &&
+        !dependency.coreModule &&
+        !target.startsWith('../') &&
+        !path.isAbsolute(target) &&
+        !/(^|\/)node_modules\//.test(target)
+      )
+        visit(target);
+    }
+  }
+  for (const file of tests) visit(file);
+  return visited;
+}
+
+export async function selectMutationSubjects(state) {
+  const tipDirectory = state.tipDirectory ?? root;
+  const allBase = await subjects(state.directory);
+  const allTip = await subjects(tipDirectory);
+  const utilities = state.changed.filter((file) => file.startsWith('src/test-utils/'));
+  const full =
+    typescriptFull(state.changed) ||
+    (utilities.length > 0 &&
+      (vitestReaches(state.directory, utilities, 'base') ||
+        vitestReaches(tipDirectory, utilities, 'tip')));
+  const selected = new Set(
+    full
+      ? [...allBase, ...allTip]
+      : [
+          ...state.changed,
+          ...testSubjects(state.directory, state.changed, 'base'),
+          ...testSubjects(tipDirectory, state.changed, 'tip'),
+        ],
+  );
+  return {
+    full,
+    base: allBase.filter((file) => selected.has(file)),
+    tip: allTip.filter((file) => selected.has(file)),
+  };
+}
+
+async function mutationFloor(state) {
+  assertSelectablePaths(state.changed);
+  assertNoSourceSuppressions(state, 'typescript');
+  const { full, base, tip } = await selectMutationSubjects(state);
+  save('mutation-subjects.json', { baseCommit: state.base, full, base, tip });
+  console.log(
+    `Mutation subjects base (${base.length}):\n${base.join('\n')}\nMutation subjects tip (${tip.length}):\n${tip.join('\n')}`,
+  );
+  const missing = base.filter((file) => !tip.includes(file));
+  if (missing.length)
+    throw new Error(`Removed or renamed mutation subjects require review: ${missing.join(', ')}`);
+  compare(
+    await mutationRun(state.directory, base, 'base'),
+    await mutationRun(root, tip, 'tip'),
+    'mutation',
+  );
+}
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  let state;
+  try {
+    state = snapshot();
+    await mutationFloor(state);
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  } finally {
+    if (state) cleanup(state.directory);
+  }
+}

@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -13,6 +14,17 @@ run('tsc', ['--noEmit']);
 run('npm', ['run', 'lint:all']);
 run('npm', ['run', 'test:run']);
 run('cargo', ['test'], fileURLToPath(new URL('../src-tauri/', import.meta.url)));
+run('node', [
+  '--test',
+  'scripts/check-floor.tests.mjs',
+  'scripts/check-health-floor.tests.mjs',
+  'scripts/check-rust-floor.tests.mjs',
+]);
+// The gate unit tests write into reports/checks; keep only the floors' evidence.
+rmSync(new URL('../reports/checks/', import.meta.url), { recursive: true, force: true });
+run('node', ['scripts/check-health-floor.mjs']);
+run('node', ['scripts/check-rust-floor.mjs']);
+run('node', ['scripts/check-floor.mjs']);
 
 // cargo test regenerates these files via ts-rs, including previously untracked types.
 const drift = spawnSync('git', ['status', '--porcelain', '--', 'src/types'], {

@@ -1,0 +1,541 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { badMutants, compare } from './check-floor.mjs';
+
+function report(source, line, status = 'Survived') {
+  return {
+    files: {
+      'src/example.ts': {
+        source,
+        mutants: [
+          {
+            status,
+            mutatorName: 'BooleanLiteral',
+            replacement: 'false',
+            location: { start: { line, column: 8 }, end: { line, column: 12 } },
+          },
+        ],
+      },
+    },
+  };
+}
+
+test('mutant identity survives inserted lines and groups uncovered with survivors', () => {
+  const base = badMutants(report('return true;\n', 1));
+  const tip = badMutants(report('// inserted\nreturn true;\n', 2, 'NoCoverage'));
+  assert.deepEqual(tip, base);
+  assert.equal(JSON.parse(base[0])[2], 'true');
+  assert.deepEqual(badMutants(report('return true;\n', 1, 'Killed')), []);
+});
+
+test('floor counts duplicate findings and rejects an additional occurrence', () => {
+  assert.doesNotThrow(() => compare(['old', 'old'], ['old'], 'test-floor'));
+  assert.throws(() => compare(['old'], ['old', 'old'], 'test-floor'), /1 new findings/);
+  assert.throws(() => compare([], ['new'], 'test-floor'), /new findings/);
+});
+
+test('runtime errors stay visible and cannot mask a newly surviving mutant', () => {
+  const failed = badMutants(report('return true;\n', 1, 'RuntimeError'));
+  const survived = badMutants(report('return true;\n', 1));
+  assert.equal(failed.length, 1);
+  assert.notDeepEqual(failed, survived);
+});
+
+test('CHECKS-002 ignored mutants are findings', () => {
+  const ignored = badMutants(report('return true;\n', 1, 'Ignored'));
+  assert.equal(ignored.length, 1);
+  assert.throws(() => compare([], ignored, 'ignored-proof'), /new findings/);
+});
+
+test('CHECKS-001 changed tests select direct and transitive subjects', async () => {
+  const { reachableSubjects } = await import('./check-floor.mjs');
+  const graph = {
+    modules: [
+      { source: 'src/a.test.ts', dependencies: [{ resolved: 'src/a.ts' }] },
+      { source: 'src/a.ts', dependencies: [{ resolved: 'src/b.ts' }] },
+      { source: 'src/b.ts', dependencies: [{ resolved: 'src/a.ts' }] },
+    ],
+  };
+  assert.deepEqual(
+    [...reachableSubjects(graph, ['src/a.test.ts'])],
+    ['src/a.test.ts', 'src/a.ts', 'src/b.ts'],
+  );
+  assert.throws(() => reachableSubjects({ modules: [] }, ['src/a.test.ts']), /Missing/);
+  graph.modules[0].dependencies.push({ couldNotResolve: true, module: './missing' });
+  assert.throws(() => reachableSubjects(graph, ['src/a.test.ts']), /Unresolved|unresolved/);
+});
+
+test('CHECKS-003 full triggers exclude package manifests and unrelated floor scripts', async () => {
+  const { typescriptFull } = await import('./check-floor.mjs');
+  for (const file of [
+    'package.json',
+    'package-lock.json',
+    'scripts/check-rust-floor.mjs',
+    'scripts/check-health-floor.mjs',
+    'scripts/check-floor.tests.mjs',
+    'scripts/mutation-survivors.mjs',
+    // Test utilities go through the Vitest reach check instead (CHECKS-001).
+    'src/test-utils/tauri.ts',
+  ]) {
+    assert.equal(typescriptFull([file]), false, file);
+  }
+  for (const file of [
+    'src/test/setup.ts',
+    'vitest.config.ts',
+    'stryker.config.mjs',
+    'scripts/check-floor.mjs',
+  ]) {
+    assert.equal(typescriptFull([file]), true, file);
+  }
+});
+
+test('CHECKS-002 source suppression checks reject directives in both languages', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { assertNoSourceSuppressions } = await import('./check-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-suppression-test-'));
+  const tipDirectory = mkdtempSync(path.join(tmpdir(), 'bright-suppression-tip-'));
+  const files = ['src/suppression-check-probe.ts', 'src-tauri/src/suppression_check_probe.rs'];
+  try {
+    for (const file of files) {
+      mkdirSync(path.dirname(path.join(tipDirectory, file)), { recursive: true });
+    }
+    const state = { directory, tipDirectory, changed: files };
+    writeFileSync(path.join(tipDirectory, files[0]), '// ordinary comment\n');
+    writeFileSync(path.join(tipDirectory, files[1]), '// ordinary comment\n');
+    assert.doesNotThrow(() => assertNoSourceSuppressions(state, 'typescript'));
+    assert.doesNotThrow(() => assertNoSourceSuppressions(state, 'rust'));
+    writeFileSync(path.join(tipDirectory, files[0]), '// Stryker disable next-line all\n');
+    assert.throws(
+      () => assertNoSourceSuppressions(state, 'typescript'),
+      /Source mutation suppression/,
+    );
+    for (const source of [
+      '#[mutants::skip]',
+      '#[mutants /* reason */ :: /* reason */ skip]',
+      '#[mutants // reason\n :: r#skip]',
+      '#[cfg_attr(miri, mutants :: skip)]',
+      '#[cfg_attr(miri,\n mutants::skip)]',
+      '#[rustfmt::skip]\n#[cfg_attr(miri, mutants\u200e::skip)]',
+      '#[cfg_attr(miri, mutants\u200f::skip)]',
+      '#[cfg_attr(miri, mutants::\u0085skip)]',
+      '#[rust_analyzer::test]\npub fn hidden() {}',
+      '#[miri :: /* reason */ test]\npub fn hidden() {}',
+      '#[cfg_attr(miri, clippy::test)]',
+    ]) {
+      writeFileSync(path.join(tipDirectory, files[1]), source);
+      assert.throws(
+        () => assertNoSourceSuppressions(state, 'rust'),
+        /Source mutation suppression/,
+        JSON.stringify(source),
+      );
+    }
+    for (const source of [
+      'macro_rules! keep { () => {}; }',
+      'macro_rules /* c */ ! keep { () => {}; }',
+      'unsafe fn hidden() {}',
+      'pub(crate) unsafe extern "C" fn hidden() {}',
+      'const unsafe fn hidden() {}',
+    ]) {
+      writeFileSync(path.join(tipDirectory, files[1]), source);
+      assert.throws(
+        () => assertNoSourceSuppressions(state, 'rust'),
+        /Code hidden from cargo-mutants/,
+        JSON.stringify(source),
+      );
+    }
+    for (const source of [
+      '#[test]\nfn ordinary() {}',
+      '#[tokio::test]\nasync fn ordinary() {}',
+      'fn attest() -> bool { latest::test_value() }',
+      'fn safe() { unsafe { work() } }',
+    ]) {
+      writeFileSync(path.join(tipDirectory, files[1]), source);
+      assert.doesNotThrow(() => assertNoSourceSuppressions(state, 'rust'), JSON.stringify(source));
+    }
+    // macro_rules! and unsafe fn are flagged only in mutated sources, not external tests.
+    const external = 'src-tauri/tests/macro_probe.rs';
+    mkdirSync(path.join(tipDirectory, 'src-tauri/tests'), { recursive: true });
+    writeFileSync(path.join(tipDirectory, external), 'macro_rules! helper { () => {}; }');
+    assert.doesNotThrow(() =>
+      assertNoSourceSuppressions({ directory, tipDirectory, changed: [external] }, 'rust'),
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    rmSync(tipDirectory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-001 resolved test graph selects the real application subject in both trees', async () => {
+  const { root, selectMutationSubjects } = await import('./check-floor.mjs');
+  const selected = await selectMutationSubjects({
+    directory: root,
+    changed: ['src/shared/utils/LRUCache.test.ts'],
+  });
+  assert.equal(selected.full, false);
+  assert.deepEqual(selected.base, ['src/shared/utils/LRUCache.ts']);
+  assert.deepEqual(selected.tip, selected.base);
+});
+
+test('CHECKS-001 selection recognizes Vitest test module extensions', async () => {
+  const { testFilePattern } = await import('./check-floor.mjs');
+  for (const file of [
+    'a.test.ts',
+    'a.spec.tsx',
+    'a.test.mts',
+    'a.test.cts',
+    'a.spec.mjs',
+    'a.spec.cjs',
+    'a.test.jsx',
+  ]) {
+    assert.equal(testFilePattern.test(file), true, file);
+  }
+  assert.equal(testFilePattern.test('scripts/check-floor.tests.mjs'), false);
+});
+
+async function fixture(files) {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-graph-fixture-'));
+  const all = {
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: { baseUrl: '.', paths: { '@/*': ['./src/*'] }, allowJs: true },
+      include: ['src'],
+    }),
+    ...files,
+  };
+  for (const [file, source] of Object.entries(all)) {
+    mkdirSync(path.dirname(path.join(directory, file)), { recursive: true });
+    writeFileSync(path.join(directory, file), source);
+  }
+  return directory;
+}
+
+test('CHECKS-001 test graph skips missing packages and fails on unresolved app imports', async () => {
+  const { rmSync } = await import('node:fs');
+  const { testSubjects } = await import('./check-floor.mjs');
+  const directory = await fixture({
+    'src/a.test.ts':
+      "import 'not-an-installed-package-x';\nimport '@scope/also-missing';\nimport './a';\nimport './comp';\nimport '@/alias';\n",
+    'src/a.ts': 'export const a = 1;\n',
+    'src/comp.jsx': 'export const comp = 1;\n',
+    'src/alias.ts': 'export const alias = 1;\n',
+    'src/broken.test.ts': "import './missing';\n",
+    'src/broken-alias.test.ts': "import '@/missing';\n",
+  });
+  try {
+    assert.deepEqual([...testSubjects(directory, ['src/a.test.ts'], 'fixture')].sort(), [
+      'src/a.test.ts',
+      'src/a.ts',
+      'src/alias.ts',
+      'src/comp.jsx',
+    ]);
+    assert.throws(
+      () => testSubjects(directory, ['src/broken.test.ts'], 'fixture'),
+      /Unresolved test dependency: src\/broken.test.ts -> .\/missing/,
+    );
+    assert.throws(
+      () => testSubjects(directory, ['src/broken-alias.test.ts'], 'fixture'),
+      /Unresolved test dependency/,
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-001 test utilities select every subject only when Vitest reaches them', async () => {
+  const { rmSync } = await import('node:fs');
+  const { selectMutationSubjects, vitestReaches } = await import('./check-floor.mjs');
+  const directory = await fixture({
+    'stryker.config.mjs':
+      "export default { mutate: ['src/**/*.ts', '!src/**/*.test.ts', '!src/test/**', '!src/test-utils/**'] };\n",
+    'vitest.config.ts': "export default { test: { setupFiles: ['./src/test/setup.ts'] } };\n",
+    'src/test/setup.ts': "import '../test-utils/setupOnly';\n",
+    'src/a.test.ts': "import './a';\nimport './test-utils/used';\n",
+    'src/a.ts': 'export const a = 1;\n',
+    'src/b.ts': 'export const b = 1;\n',
+    'src/test-utils/used.ts': 'export const used = 1;\n',
+    'src/test-utils/setupOnly.ts': 'export const setupOnly = 1;\n',
+    'src/test-utils/storybookOnly.ts': 'export const storybookOnly = 1;\n',
+    '.storybook/preview.ts': "import '../src/test-utils/storybookOnly';\n",
+  });
+  try {
+    assert.equal(vitestReaches(directory, ['src/test-utils/storybookOnly.ts'], 'fixture'), false);
+    assert.equal(vitestReaches(directory, ['src/test-utils/used.ts'], 'fixture'), true);
+    assert.equal(vitestReaches(directory, ['src/test-utils/setupOnly.ts'], 'fixture'), true);
+    const state = (file) => ({ directory, tipDirectory: directory, changed: [file] });
+    const storybook = await selectMutationSubjects(state('src/test-utils/storybookOnly.ts'));
+    assert.deepEqual(storybook, { full: false, base: [], tip: [] });
+    const used = await selectMutationSubjects(state('src/test-utils/used.ts'));
+    assert.deepEqual(used, {
+      full: true,
+      base: ['src/a.ts', 'src/b.ts'],
+      tip: ['src/a.ts', 'src/b.ts'],
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-004 changed paths are listed unquoted and unselectable paths fail closed', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { assertSelectablePaths, changedPaths, run } = await import('./check-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-paths-'));
+  try {
+    const git = (...args) => run('git', ['-c', 'core.quotepath=true', ...args], directory);
+    git('init', '-q');
+    mkdirSync(path.join(directory, 'src'));
+    writeFileSync(path.join(directory, 'src/caf\u00e9.ts'), 'export const a = 1;\n');
+    git('add', '.');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'base');
+    writeFileSync(path.join(directory, 'src/caf\u00e9.ts'), 'export const a = 2;\n');
+    writeFileSync(path.join(directory, 'src/new \u2014 file.ts'), 'export const b = 1;\n');
+    const changed = changedPaths('HEAD', directory).sort();
+    assert.deepEqual(changed, ['src/caf\u00e9.ts', 'src/new \u2014 file.ts']);
+    assert.throws(() => assertSelectablePaths([changed[0]]), /cannot be selected.*caf\u00e9/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+  assert.doesNotThrow(() =>
+    assertSelectablePaths([
+      'src/a.ts',
+      'src/a.d.ts',
+      'src/Story-New_v2.tsx',
+      'src/a.test.mts',
+      'src/styles.css',
+      'src-tauri/src/lib.rs',
+      'src-tauri/tests/caf\u00e9.rs',
+      'docs/caf\u00e9.md',
+      '.github/workflows/lint.yml',
+    ]),
+  );
+  for (const file of [
+    'src/caf\u00e9.ts',
+    'src/a b.ts',
+    'src/[id].tsx',
+    'src/a{b,c}.ts',
+    'src/.hidden/a.ts',
+    'src/.a.ts',
+    'src/a.mts',
+    'src/a.cts',
+    'src/a.jsx',
+    'src/a.js',
+    'src-tauri/src/caf\u00e9.rs',
+    'src-tauri/src/.hidden.rs',
+  ]) {
+    assert.throws(() => assertSelectablePaths([file]), /cannot be selected/, file);
+  }
+});
+
+test('CHECKS-001 setupFiles expressions select what Vitest loads; a missing setup file selects every subject', async () => {
+  const { rmSync } = await import('node:fs');
+  const { vitestReaches } = await import('./check-floor.mjs');
+  const files = {
+    'support/basic.ts': 'export const basic = 1;\n',
+    'support/setup.ts': "import '../src/test-utils/shared';\n",
+    'src/test-utils/shared.ts': 'export const shared = 1;\n',
+  };
+  const understood = await fixture({
+    ...files,
+    'vitest.config.ts':
+      'export default { test: { setupFiles: [\'./support/basic.ts\', "./support/setup.ts"] } };\n',
+  });
+  const partial = await fixture({
+    ...files,
+    'vitest.config.ts':
+      "const extra = './support/setup.ts';\nexport default { test: { setupFiles: ['./support/basic.ts', extra] } };\n",
+  });
+  const missing = await fixture({
+    ...files,
+    'vitest.config.ts': "export default { test: { setupFiles: ['./support/gone.ts'] } };\n",
+  });
+  try {
+    assert.equal(vitestReaches(understood, ['src/test-utils/shared.ts'], 'fixture'), true);
+    assert.equal(vitestReaches(understood, ['src/test-utils/unused.ts'], 'fixture'), false);
+    // The variable entry is read through Vitest, not guessed: it reaches shared only.
+    assert.equal(vitestReaches(partial, ['src/test-utils/shared.ts'], 'fixture'), true);
+    assert.equal(vitestReaches(partial, ['src/test-utils/unused.ts'], 'fixture'), false);
+    assert.equal(vitestReaches(missing, ['src/test-utils/unused.ts'], 'fixture'), true);
+  } finally {
+    for (const directory of [understood, partial, missing])
+      rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-001 reach follows local modules outside src without selecting them', async () => {
+  const { rmSync } = await import('node:fs');
+  const { selectMutationSubjects, testSubjects, vitestReaches } = await import('./check-floor.mjs');
+  const directory = await fixture({
+    'stryker.config.mjs':
+      "export default { mutate: ['src/**/*.ts', '!src/**/*.test.ts', '!src/test/**', '!src/test-utils/**'] };\n",
+    'vitest.config.ts': "export default { test: { setupFiles: ['./support/setup.ts'] } };\n",
+    'support/setup.ts': "import './inner';\n",
+    'support/inner.ts': "import '../src/test-utils/fromSetup';\n",
+    'src/a.test.ts': "import '../test-support/bridge';\n",
+    'test-support/bridge.ts': "import '../src/test-utils/shared';\nimport '../src/b';\n",
+    'src/b.ts': 'export const b = 1;\n',
+    'src/c.ts': 'export const c = 1;\n',
+    'src/test-utils/shared.ts': 'export const shared = 1;\n',
+    'src/test-utils/fromSetup.ts': 'export const fromSetup = 1;\n',
+  });
+  try {
+    assert.equal(vitestReaches(directory, ['src/test-utils/shared.ts'], 'fixture'), true);
+    assert.equal(vitestReaches(directory, ['src/test-utils/fromSetup.ts'], 'fixture'), true);
+    const state = { directory, tipDirectory: directory, changed: ['src/a.test.ts'] };
+    assert.ok(testSubjects(directory, state.changed, 'fixture').has('src/b.ts'));
+    assert.deepEqual(await selectMutationSubjects(state), {
+      full: false,
+      base: ['src/b.ts'],
+      tip: ['src/b.ts'],
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-002 the unsafe fn proposal flags function items, not function pointer types', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { assertNoSourceSuppressions } = await import('./check-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-unsafe-base-'));
+  const tipDirectory = mkdtempSync(path.join(tmpdir(), 'bright-unsafe-tip-'));
+  const file = 'src-tauri/src/unsafe_probe.rs';
+  const state = { directory, tipDirectory, changed: [file] };
+  try {
+    mkdirSync(path.join(tipDirectory, 'src-tauri/src'), { recursive: true });
+    for (const source of [
+      'pub type Callback = unsafe fn(i32) -> i32;',
+      'pub type Native = unsafe extern "C" fn (i32);',
+      'fn call(f: unsafe fn()) {}',
+    ]) {
+      writeFileSync(path.join(tipDirectory, file), source);
+      assert.doesNotThrow(() => assertNoSourceSuppressions(state, 'rust'), source);
+    }
+    for (const source of ['unsafe fn hidden() {}', 'unsafe fn generic<T>(t: T) {}']) {
+      writeFileSync(path.join(tipDirectory, file), source);
+      assert.throws(
+        () => assertNoSourceSuppressions(state, 'rust'),
+        /Code hidden from cargo-mutants/,
+        source,
+      );
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    rmSync(tipDirectory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-001 Vitest entries come from Vitest config loading, including expressions, include and projects', async () => {
+  const { rmSync } = await import('node:fs');
+  const { vitestReaches } = await import('./check-floor.mjs');
+  const shared = {
+    'support/basic.ts': 'export const basic = 1;\n',
+    'support/setup.ts': "import '../src/test-utils/shared';\n",
+    'src/test-utils/shared.ts': 'export const shared = 1;\n',
+  };
+  const concat = await fixture({
+    ...shared,
+    'vitest.config.ts':
+      "const extra = ['./support/setup.ts'];\nexport default { test: { setupFiles: ['./support/basic.ts'] /* more */ .concat(extra) } };\n",
+  });
+  const include = await fixture({
+    'src/test-utils/shared.ts': 'export const shared = 1;\n',
+    'src/test-utils/skippedOnly.ts': 'export const skippedOnly = 1;\n',
+    'checks/a.check.ts': "import '../src/test-utils/shared';\n",
+    'src/skipped.test.ts': "import './test-utils/skippedOnly';\n",
+    'vitest.config.ts':
+      "export default { test: { include: ['checks/**/*.check.ts', 'src/**/*.test.ts'], exclude: ['**/skipped.test.ts', '**/node_modules/**'] } };\n",
+  });
+  const projects = await fixture({
+    'src/test-utils/shared.ts': 'export const shared = 1;\n',
+    'pa/setup.ts': "import '../src/test-utils/shared';\n",
+    'pa/a.test.ts': 'export {};\n',
+    'vitest.config.ts':
+      "export default { test: { projects: [{ test: { name: 'pa', include: ['pa/**/*.test.ts'], setupFiles: ['./pa/setup.ts'] } }] } };\n",
+  });
+  const broken = await fixture({
+    'src/test-utils/shared.ts': 'export const shared = 1;\n',
+    'vitest.config.ts': "import missing from './missing-config-helper';\nexport default missing;\n",
+  });
+  try {
+    assert.equal(vitestReaches(concat, ['src/test-utils/shared.ts'], 'fixture'), true, 'concat');
+    assert.equal(
+      vitestReaches(concat, ['src/test-utils/unused.ts'], 'fixture'),
+      false,
+      'concat control',
+    );
+    assert.equal(vitestReaches(include, ['src/test-utils/shared.ts'], 'fixture'), true, 'include');
+    assert.equal(
+      vitestReaches(include, ['src/test-utils/skippedOnly.ts'], 'fixture'),
+      false,
+      'exclude',
+    );
+    assert.equal(
+      vitestReaches(projects, ['src/test-utils/shared.ts'], 'fixture'),
+      true,
+      'projects',
+    );
+    assert.equal(
+      vitestReaches(broken, ['src/test-utils/shared.ts'], 'fixture'),
+      true,
+      'load error',
+    );
+  } finally {
+    for (const directory of [concat, include, projects, broken])
+      rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-002 the unsafe fn proposal recognises any Rust identifier start', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { assertNoSourceSuppressions } = await import('./check-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-unsafe-base-'));
+  const tipDirectory = mkdtempSync(path.join(tmpdir(), 'bright-unsafe-tip-'));
+  const file = 'src-tauri/src/unsafe_probe.rs';
+  const state = { directory, tipDirectory, changed: [file] };
+  try {
+    mkdirSync(path.join(tipDirectory, 'src-tauri/src'), { recursive: true });
+    for (const source of [
+      'unsafe fn \u03bb() {}',
+      'unsafe fn \u00e9t\u00e9() {}',
+      'unsafe fn _x() {}',
+    ]) {
+      writeFileSync(path.join(tipDirectory, file), source);
+      assert.throws(
+        () => assertNoSourceSuppressions(state, 'rust'),
+        /Code hidden from cargo-mutants/,
+        source,
+      );
+    }
+    writeFileSync(path.join(tipDirectory, file), 'pub type F = unsafe fn(u8);');
+    assert.doesNotThrow(() => assertNoSourceSuppressions(state, 'rust'));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    rmSync(tipDirectory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-001 the root project globalSetup counts when projects are configured', async () => {
+  const { rmSync } = await import('node:fs');
+  const { vitestReaches } = await import('./check-floor.mjs');
+  const directory = await fixture({
+    'src/test-utils/shared.ts': 'export const shared = 1;\n',
+    'support/global.ts': "import '../src/test-utils/shared';\nexport default () => {};\n",
+    'pa/a.test.ts': 'export {};\n',
+    'vitest.config.ts':
+      "export default { test: { globalSetup: ['./support/global.ts'], projects: [{ test: { name: 'pa', include: ['pa/**/*.test.ts'] } }] } };\n",
+  });
+  try {
+    assert.equal(vitestReaches(directory, ['src/test-utils/shared.ts'], 'fixture'), true);
+    assert.equal(vitestReaches(directory, ['src/test-utils/unused.ts'], 'fixture'), false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

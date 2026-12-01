@@ -1,0 +1,240 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { rustFindings } from './check-rust-floor.mjs';
+
+function report(line = 1, summary = 'MissedMutant') {
+  return {
+    end_time: '2026-11-11T00:00:00Z',
+    total_mutants: 1,
+    outcomes: [
+      { scenario: 'Baseline', summary: 'Success' },
+      {
+        summary,
+        scenario: {
+          Mutant: {
+            file: 'src/a.rs',
+            genre: 'BinaryOperator',
+            replacement: '-',
+            function: { function_name: 'sum' },
+            span: { start: { line, column: 3 }, end: { line, column: 4 } },
+          },
+        },
+      },
+    ],
+  };
+}
+
+test('Rust identity survives line shifts and extracts one-based columns', () => {
+  const base = rustFindings(report(), () => 'a + b\n');
+  const tip = rustFindings(report(2), () => '// inserted\na + b\n');
+  assert.deepEqual(base, tip);
+  assert.equal(JSON.parse(base[0])[4], '+');
+  assert.deepEqual(
+    rustFindings(report(1, 'CaughtMutant'), () => ''),
+    [],
+  );
+});
+
+test('Rust timeouts, failed baselines and incomplete outcomes fail closed', () => {
+  assert.throws(() => rustFindings(report(1, 'Timeout'), () => ''), /Inconclusive/);
+  const missing = report();
+  missing.outcomes.pop();
+  assert.throws(() => rustFindings(missing, () => ''), /Incomplete/);
+  const failed = report();
+  failed.outcomes[0].summary = 'Failure';
+  assert.throws(() => rustFindings(failed, () => ''), /baseline failed/);
+});
+
+test('CHECKS-001 separate Rust tests select all sources and manifests retain full selection', async () => {
+  const { rustFull } = await import('./check-rust-floor.mjs');
+  for (const file of [
+    'src-tauri/tests/story.rs',
+    'src-tauri/src/tests/story.rs',
+    'src-tauri/src/story_tests.rs',
+    'src-tauri/Cargo.lock',
+    'src-tauri/.cargo/mutants.toml',
+  ]) {
+    assert.equal(rustFull({ directory: process.cwd(), changed: [file] }), true, file);
+  }
+  assert.equal(
+    rustFull({ directory: process.cwd(), changed: ['src-tauri/src/models/story.rs'] }),
+    false,
+  );
+});
+
+test('CHECKS-001 custom external Rust test module remains selected after deletion', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { rustFull } = await import('./check-rust-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-rust-test-modules-'));
+  try {
+    mkdirSync(path.join(directory, 'src-tauri/src'), { recursive: true });
+    writeFileSync(
+      path.join(directory, 'src-tauri/src/lib.rs'),
+      '#[cfg(test)]\n#[path = "regression.rs"]\nmod custom;\n',
+    );
+    assert.equal(rustFull({ directory, changed: ['src-tauri/src/regression.rs'] }), true);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-001 separate Rust test modules with visibility, comments and compound cfg select all sources', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { rustFull } = await import('./check-rust-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-rust-test-modules-'));
+  try {
+    mkdirSync(path.join(directory, 'src-tauri/src'), { recursive: true });
+    writeFileSync(
+      path.join(directory, 'src-tauri/src/lib.rs'),
+      [
+        '#[cfg(test)]\npub mod test_support;',
+        '#[cfg(test)]\npub(crate) mod fixtures;',
+        '#[cfg(test)]\n// shared helpers\nmod helpers;',
+        '/// Docs.\n#[cfg(test)]\n/* scoped */ pub(in crate::a) mod scoped;',
+        '#[cfg(all(test, feature = "x"))]\nmod featured;',
+        'pub mod plain;',
+        '#[cfg(feature = "contest")]\nmod contested;',
+      ].join('\n'),
+    );
+    for (const name of ['test_support', 'fixtures', 'helpers', 'scoped', 'featured']) {
+      assert.equal(rustFull({ directory, changed: [`src-tauri/src/${name}.rs`] }), true, name);
+    }
+    for (const name of ['plain', 'contested']) {
+      assert.equal(rustFull({ directory, changed: [`src-tauri/src/${name}.rs`] }), false, name);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-001 a test module declaration whose attributes cannot be classified selects all sources', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { rustFull } = await import('./check-rust-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-rust-test-modules-'));
+  try {
+    mkdirSync(path.join(directory, 'src-tauri/src'), { recursive: true });
+    writeFileSync(
+      path.join(directory, 'src-tauri/src/lib.rs'),
+      [
+        '#![allow(dead_code)]\n//! Crate docs.\nmod first;',
+        '#[cfg(test)]\n#[doc = "See [helpers]"]\npub mod support;',
+        '#[doc = "a; b"]\n#[cfg(test)]\nmod split;',
+        '#[allow(unused)]\n#[doc = "Plain [link]"]\nmod documented;',
+        '#[cfg(test)]\n#[doc = r#"raw ] bracket"#]\nmod raw;',
+        '#[cfg(test)]\n#[allow(clippy::all)]\nmod settled;',
+      ].join('\n'),
+    );
+    for (const name of ['support', 'split', 'raw', 'settled']) {
+      assert.equal(rustFull({ directory, changed: [`src-tauri/src/${name}.rs`] }), true, name);
+    }
+    for (const name of ['first', 'documented']) {
+      assert.equal(rustFull({ directory, changed: [`src-tauri/src/${name}.rs`] }), false, name);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-001 Rust test module detection reads tokens, not text spans', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { rustFull } = await import('./check-rust-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-rust-test-modules-'));
+  try {
+    mkdirSync(path.join(directory, 'src-tauri/src'), { recursive: true });
+    writeFileSync(
+      path.join(directory, 'src-tauri/src/lib.rs'),
+      [
+        '#[cfg(test)]\n// setup notes;\nmod commented;',
+        '#[cfg(test)]\n#[path = "actual.rs"]\n#[doc = "a; b"]\nmod pathed;',
+        '#[cfg(any(feature = "]", test))]\nmod stringed;',
+        '#[cfg_attr(test, path = "attr_target.rs")]\nmod attributed;',
+        '#[cfg(feature = "test")]\nmod quoted;',
+        "fn f<'a>(x: &'a str) -> char { let _ = b']'; '}' }\n#[cfg(test)]\nmod after_chars;",
+        '/* outer /* nested ; */ still */\n#[cfg(test)]\nmod after_block;',
+      ].join('\n'),
+    );
+    for (const name of [
+      'commented',
+      'actual',
+      'stringed',
+      'attr_target',
+      'after_chars',
+      'after_block',
+    ]) {
+      assert.equal(rustFull({ directory, changed: [`src-tauri/src/${name}.rs`] }), true, name);
+    }
+    assert.equal(rustFull({ directory, changed: ['src-tauri/src/quoted.rs'] }), false, 'quoted');
+    writeFileSync(
+      path.join(directory, 'src-tauri/src/lib.rs'),
+      'mod plain;\n#[cfg(test)\nmod unbalanced;',
+    );
+    assert.equal(rustFull({ directory, changed: ['src-tauri/src/plain.rs'] }), true, 'unbalanced');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-001 an escaped #[path] string makes the parent unreadable, so every Rust change selects all', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { rustFull } = await import('./check-rust-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-rust-test-modules-'));
+  try {
+    mkdirSync(path.join(directory, 'src-tauri/src'), { recursive: true });
+    for (const literal of ['"\\x61ctual.rs"', '"\\u{61}ctual.rs"', '"act\\\n    ual.rs"']) {
+      writeFileSync(
+        path.join(directory, 'src-tauri/src/lib.rs'),
+        `#[cfg(test)]\n#[path = ${literal}]\nmod support;\n`,
+      );
+      for (const file of ['actual.rs', 'unrelated.rs']) {
+        assert.equal(
+          rustFull({ directory, changed: [`src-tauri/src/${file}`] }),
+          true,
+          `${literal} ${file}`,
+        );
+      }
+    }
+    // Raw and plain strings carry no escapes and keep their exact target only.
+    for (const literal of ['r"actual.rs"', 'r#"actual.rs"#', '"actual.rs"']) {
+      writeFileSync(
+        path.join(directory, 'src-tauri/src/lib.rs'),
+        `#[cfg(test)]\n#[path = ${literal}]\nmod support;\n// "escapes elsewhere \\x61 are fine"\nconst S: &str = "\\x61";\n`,
+      );
+      assert.equal(rustFull({ directory, changed: ['src-tauri/src/actual.rs'] }), true, literal);
+      assert.equal(
+        rustFull({ directory, changed: ['src-tauri/src/unrelated.rs'] }),
+        false,
+        literal,
+      );
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-005 Rust mutation builds use a dedicated target without debuginfo', async () => {
+  const path = await import('node:path');
+  const { rustMutationEnv } = await import('./check-rust-floor.mjs');
+  const environment = rustMutationEnv({
+    PATH: '/bin',
+    CARGO_TARGET_DIR: '/elsewhere',
+    CARGO_PROFILE_DEV_DEBUG: 'true',
+  });
+  assert.equal(environment.PATH, '/bin');
+  assert.equal(
+    environment.CARGO_TARGET_DIR,
+    path.join(process.cwd(), 'src-tauri/target/check-mutants'),
+  );
+  assert.notEqual(environment.CARGO_TARGET_DIR, path.join(process.cwd(), 'src-tauri/target'));
+  assert.equal(environment.CARGO_PROFILE_DEV_DEBUG, '0');
+  assert.equal(environment.CARGO_PROFILE_TEST_DEBUG, '0');
+});
