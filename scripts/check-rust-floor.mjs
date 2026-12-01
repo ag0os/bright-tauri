@@ -57,12 +57,10 @@ export function rustFindings(report, source) {
   }
   return findings;
 }
-// Mutation builds use their own target dir without debuginfo. On macOS, debug
-// builds keep per-codegen-unit object files beside the binary, every mutant
-// adds hundreds, and Gatekeeper's first-launch check of each new test binary
-// slows with the size of that directory (840,000 files gave 33 s per binary,
-// past the baseline's 60 s test timeout). Debuginfo does not change outcomes.
-export function rustMutationEnv(environment = process.env) {
+// Mutation builds use their own target dir without debuginfo, so macOS keeps no
+// per-mutant object files beside the test binaries (docs/checks.md, CHECKS-005).
+// Debuginfo does not change outcomes.
+function rustMutationEnv(environment = process.env) {
   return {
     ...environment,
     CARGO_TARGET_DIR: path.join(root, 'src-tauri/target/check-mutants'),
@@ -70,13 +68,14 @@ export function rustMutationEnv(environment = process.env) {
     CARGO_PROFILE_TEST_DEBUG: '0',
   };
 }
-function rustRun(directory, subjects, label) {
+// `spawn` is a seam for the CHECKS-005 test; the gate always uses spawnSync.
+export function rustRun(directory, subjects, label, spawn = spawnSync) {
   if (!subjects.length) return [];
   for (const file of subjects) readFileSync(path.join(directory, 'src-tauri', file), 'utf8');
   const destination = path.join(output, `rust-${label}`);
   rmSync(destination, { recursive: true, force: true });
   const start = performance.now();
-  const result = spawnSync(
+  const result = spawn(
     'cargo',
     [
       '+1.99.0',

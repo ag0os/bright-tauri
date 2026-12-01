@@ -221,20 +221,42 @@ test('CHECKS-001 an escaped #[path] string makes the parent unreadable, so every
   }
 });
 
-test('CHECKS-005 Rust mutation builds use a dedicated target without debuginfo', async () => {
+test('CHECKS-005 Rust mutation runs spawn cargo-mutants with a dedicated target without debuginfo', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
   const path = await import('node:path');
-  const { rustMutationEnv } = await import('./check-rust-floor.mjs');
-  const environment = rustMutationEnv({
-    PATH: '/bin',
-    CARGO_TARGET_DIR: '/elsewhere',
-    CARGO_PROFILE_DEV_DEBUG: 'true',
-  });
-  assert.equal(environment.PATH, '/bin');
+  const { rustRun } = await import('./check-rust-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-rust-run-'));
+  const calls = [];
+  try {
+    mkdirSync(path.join(directory, 'src-tauri/src'), { recursive: true });
+    writeFileSync(path.join(directory, 'src-tauri/src/lib.rs'), 'pub fn a() {}\n');
+    // The recorder stands in for cargo-mutants and reports failure, so rustRun
+    // stops after the spawn; what matters is the options it passed.
+    const record = (command, args, options) => {
+      calls.push({ command, args, options });
+      return { status: 1 };
+    };
+    assert.throws(
+      () => rustRun(directory, ['src/lib.rs'], 'checks-005-test', record),
+      /cargo-mutants execution failed/,
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    rmSync(path.join(process.cwd(), 'reports/checks/rust-checks-005-test'), {
+      recursive: true,
+      force: true,
+    });
+  }
+  assert.equal(calls.length, 1);
+  const { command, args, options } = calls[0];
+  assert.equal(command, 'cargo');
+  assert.ok(args.includes('mutants'));
   assert.equal(
-    environment.CARGO_TARGET_DIR,
+    options.env.CARGO_TARGET_DIR,
     path.join(process.cwd(), 'src-tauri/target/check-mutants'),
   );
-  assert.notEqual(environment.CARGO_TARGET_DIR, path.join(process.cwd(), 'src-tauri/target'));
-  assert.equal(environment.CARGO_PROFILE_DEV_DEBUG, '0');
-  assert.equal(environment.CARGO_PROFILE_TEST_DEBUG, '0');
+  assert.equal(options.env.CARGO_PROFILE_DEV_DEBUG, '0');
+  assert.equal(options.env.CARGO_PROFILE_TEST_DEBUG, '0');
+  assert.equal(options.env.PATH, process.env.PATH);
 });
