@@ -241,6 +241,23 @@ describe('StoryEditor', () => {
       });
     });
 
+    it('does not load a story when the route carries no story id', () => {
+      (useNavigationStore as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+        (selector: (state: unknown) => unknown) =>
+          selector({
+            currentRoute: { screen: 'stories-list' },
+            goBack: mockGoBack,
+            navigate: mockNavigate,
+          }),
+      );
+
+      renderWithProviders(<StoryEditor />);
+
+      // The load effect runs synchronously within render; with no id it must return early.
+      expect(mockGetStory).not.toHaveBeenCalled();
+      expect(screen.getByText('Loading story...')).toBeInTheDocument();
+    });
+
     it('handles empty activeSnapshot content gracefully', async () => {
       const storyWithEmptySnapshot = {
         ...mockStory,
