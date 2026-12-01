@@ -330,3 +330,100 @@ test('CHECKS-004 changed paths are listed unquoted and unselectable paths fail c
     assert.throws(() => assertSelectablePaths([file]), /cannot be selected/, file);
   }
 });
+
+test('CHECKS-001 a setupFiles list the gate cannot fully read selects every subject', async () => {
+  const { rmSync } = await import('node:fs');
+  const { vitestReaches } = await import('./check-floor.mjs');
+  const files = {
+    'support/basic.ts': 'export const basic = 1;\n',
+    'support/setup.ts': "import '../src/test-utils/shared';\n",
+    'src/test-utils/shared.ts': 'export const shared = 1;\n',
+  };
+  const understood = await fixture({
+    ...files,
+    'vitest.config.ts':
+      'export default { test: { setupFiles: [\'./support/basic.ts\', "./support/setup.ts"] } };\n',
+  });
+  const partial = await fixture({
+    ...files,
+    'vitest.config.ts':
+      "const extra = './support/setup.ts';\nexport default { test: { setupFiles: ['./support/basic.ts', extra] } };\n",
+  });
+  const missing = await fixture({
+    ...files,
+    'vitest.config.ts': "export default { test: { setupFiles: ['./support/gone.ts'] } };\n",
+  });
+  try {
+    assert.equal(vitestReaches(understood, ['src/test-utils/shared.ts'], 'fixture'), true);
+    assert.equal(vitestReaches(understood, ['src/test-utils/unused.ts'], 'fixture'), false);
+    assert.equal(vitestReaches(partial, ['src/test-utils/unused.ts'], 'fixture'), true);
+    assert.equal(vitestReaches(missing, ['src/test-utils/unused.ts'], 'fixture'), true);
+  } finally {
+    for (const directory of [understood, partial, missing])
+      rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-001 reach follows local modules outside src without selecting them', async () => {
+  const { rmSync } = await import('node:fs');
+  const { selectMutationSubjects, testSubjects, vitestReaches } = await import('./check-floor.mjs');
+  const directory = await fixture({
+    'stryker.config.mjs':
+      "export default { mutate: ['src/**/*.ts', '!src/**/*.test.ts', '!src/test/**', '!src/test-utils/**'] };\n",
+    'vitest.config.ts': "export default { test: { setupFiles: ['./support/setup.ts'] } };\n",
+    'support/setup.ts': "import './inner';\n",
+    'support/inner.ts': "import '../src/test-utils/fromSetup';\n",
+    'src/a.test.ts': "import '../test-support/bridge';\n",
+    'test-support/bridge.ts': "import '../src/test-utils/shared';\nimport '../src/b';\n",
+    'src/b.ts': 'export const b = 1;\n',
+    'src/c.ts': 'export const c = 1;\n',
+    'src/test-utils/shared.ts': 'export const shared = 1;\n',
+    'src/test-utils/fromSetup.ts': 'export const fromSetup = 1;\n',
+  });
+  try {
+    assert.equal(vitestReaches(directory, ['src/test-utils/shared.ts'], 'fixture'), true);
+    assert.equal(vitestReaches(directory, ['src/test-utils/fromSetup.ts'], 'fixture'), true);
+    const state = { directory, tipDirectory: directory, changed: ['src/a.test.ts'] };
+    assert.ok(testSubjects(directory, state.changed, 'fixture').has('src/b.ts'));
+    assert.deepEqual(await selectMutationSubjects(state), {
+      full: false,
+      base: ['src/b.ts'],
+      tip: ['src/b.ts'],
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-002 the unsafe fn proposal flags function items, not function pointer types', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { assertNoSourceSuppressions } = await import('./check-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-unsafe-base-'));
+  const tipDirectory = mkdtempSync(path.join(tmpdir(), 'bright-unsafe-tip-'));
+  const file = 'src-tauri/src/unsafe_probe.rs';
+  const state = { directory, tipDirectory, changed: [file] };
+  try {
+    mkdirSync(path.join(tipDirectory, 'src-tauri/src'), { recursive: true });
+    for (const source of [
+      'pub type Callback = unsafe fn(i32) -> i32;',
+      'pub type Native = unsafe extern "C" fn (i32);',
+      'fn call(f: unsafe fn()) {}',
+    ]) {
+      writeFileSync(path.join(tipDirectory, file), source);
+      assert.doesNotThrow(() => assertNoSourceSuppressions(state, 'rust'), source);
+    }
+    for (const source of ['unsafe fn hidden() {}', 'unsafe fn generic<T>(t: T) {}']) {
+      writeFileSync(path.join(tipDirectory, file), source);
+      assert.throws(
+        () => assertNoSourceSuppressions(state, 'rust'),
+        /Code hidden from cargo-mutants/,
+        source,
+      );
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    rmSync(tipDirectory, { recursive: true, force: true });
+  }
+});

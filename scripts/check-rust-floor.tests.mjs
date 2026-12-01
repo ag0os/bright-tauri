@@ -110,3 +110,33 @@ test('CHECKS-001 separate Rust test modules with visibility, comments and compou
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('CHECKS-001 a test module declaration whose attributes cannot be classified selects all sources', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { rustFull } = await import('./check-rust-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-rust-test-modules-'));
+  try {
+    mkdirSync(path.join(directory, 'src-tauri/src'), { recursive: true });
+    writeFileSync(
+      path.join(directory, 'src-tauri/src/lib.rs'),
+      [
+        '#![allow(dead_code)]\n//! Crate docs.\nmod first;',
+        '#[cfg(test)]\n#[doc = "See [helpers]"]\npub mod support;',
+        '#[doc = "a; b"]\n#[cfg(test)]\nmod split;',
+        '#[allow(unused)]\n#[doc = "Plain [link]"]\nmod documented;',
+        '#[cfg(test)]\n#[doc = r#"raw ] bracket"#]\nmod raw;',
+        '#[cfg(test)]\n#[allow(clippy::all)]\nmod settled;',
+      ].join('\n'),
+    );
+    for (const name of ['support', 'split', 'raw', 'settled']) {
+      assert.equal(rustFull({ directory, changed: [`src-tauri/src/${name}.rs`] }), true, name);
+    }
+    for (const name of ['first', 'documented']) {
+      assert.equal(rustFull({ directory, changed: [`src-tauri/src/${name}.rs`] }), false, name);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

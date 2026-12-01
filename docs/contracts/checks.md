@@ -25,9 +25,15 @@ The test graph resolves imports with dependency-cruiser's default extensions, so
 
 An unresolved bare package specifier is skipped, while an unresolved relative or `@/` import still fails. Reason: the base tree runs on the tip's `node_modules`, so a removed dependency is unresolved there, and a package is never an app subject. Proof: the same CHECKS-001 test.
 
-A changed file under `src/test-utils/` selects every subject only when a Vitest entry (a test, a file under `src/test/`, or a `setupFiles` entry in `vitest.config.*`) reaches it in base or tip; an unparseable `setupFiles` fails closed to a full run. Reason: `src/test-utils/tauriMocks.ts` is loaded only by Storybook, so a full run for it buys no evidence. Proof: CHECKS-001 test "test utilities select every subject only when Vitest reaches them".
+A changed file under `src/test-utils/` selects every subject only when a Vitest entry (a test, a file under `src/test/`, or a `setupFiles` entry in `vitest.config.*`) reaches it in base or tip. Reason: `src/test-utils/tauriMocks.ts` is loaded only by Storybook, so a full run for it buys no evidence. Proof: CHECKS-001 test "test utilities select every subject only when Vitest reaches them".
+
+The `setupFiles` entries are used only when `setupFiles` appears once and is wholly string literals, and every listed file exists; otherwise every subject is selected. Reason: a list mixing literals and expressions hides the setup files the gate cannot see. Proof: CHECKS-001 test "a setupFiles list the gate cannot fully read selects every subject".
+
+Reach, for changed tests and for the test-utils rule alike, follows every local module including those outside `src/`, never `node_modules`, and selects only mutation subjects from the result. Reason: a test or setup file can load a utility through a helper outside `src/`. Proof: CHECKS-001 test "reach follows local modules outside src without selecting them".
 
 A `#[cfg(...)]` external Rust module declaration counts as a separate test module when the cfg mentions `test` anywhere, with any visibility and with comments between the attributes and `mod`. Reason: `pub mod test_support;` or `#[cfg(all(test, ...))]` must not reduce a separate test to its own file. Proof: CHECKS-001 test "separate Rust test modules with visibility, comments and compound cfg select all sources".
+
+An external Rust module declaration whose preceding attributes cannot be read with certainty (string-aware, no brackets nested outside strings) counts as a separate test module. Reason: a `]` or `;` inside an attribute string must not detach a `cfg(test)` from its module. Proof: CHECKS-001 test "a test module declaration whose attributes cannot be classified selects all sources".
 
 ### CHECKS-002 New in-source mutation suppressions fail
 
@@ -37,7 +43,7 @@ Proof: Gate regression test CHECKS-002 and recorded Stryker/cargo-mutants suppre
 
 The Rust scan reads U+0085, U+200E and U+200F as spaces, and also fails on an added tool-namespace test attribute (`rust_analyzer`, `miri`, `clippy`, `rustfmt` or `diagnostic`, then `::test`). Reason: proc-macro2 treats those characters as whitespace, and cargo-mutants skips any function whose attribute path ends in `test`. Proof: CHECKS-002 test "source suppression checks reject directives in both languages".
 
-Proposal, not settled by the owner: an added `macro_rules!` or `unsafe fn` under `src-tauri/src` fails the same scan. Reason: cargo-mutants generates no mutants inside either, so new code there leaves the floor; neither exists in `src-tauri/src` today. Proof: the same CHECKS-002 test.
+Proposal, not settled by the owner: an added `macro_rules!` or `unsafe fn` item (a name follows `fn`) under `src-tauri/src` fails the same scan; function pointer types pass. Reason: cargo-mutants generates no mutants inside either, so new code there leaves the floor; neither exists in `src-tauri/src` today. Proof: the same CHECKS-002 test and CHECKS-002 test "the unsafe fn proposal flags function items, not function pointer types".
 
 ### CHECKS-003 Package-only changes do not expand TypeScript selection
 

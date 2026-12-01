@@ -194,7 +194,7 @@ export function assertNoSourceSuppressions(state, language) {
           [
             /^src-tauri\/src\/.*\.rs$/,
             new RegExp(
-              `\\bmacro_rules${trivia}!|\\bunsafe${trivia}(?:extern${trivia}(?:"[^"]*"${trivia})?)?fn\\b`,
+              `\\bmacro_rules${trivia}!|\\bunsafe${trivia}(?:extern${trivia}(?:"[^"]*"${trivia})?)?fn${trivia}(?:r#)?[A-Za-z_]`,
             ),
             'Code hidden from cargo-mutants (macro_rules! or unsafe fn) added',
           ],
@@ -274,17 +274,22 @@ export function vitestReaches(directory, files, label) {
       exclude: (entry) => skip.test(entry),
     },
   );
+  const setups = [];
   for (const config of globSync('vitest.config.*', { cwd: directory })) {
     const source = readFileSync(path.join(directory, config), 'utf8');
-    if (!source.includes('setupFiles')) continue;
+    const occurrences = source.match(/setupFiles/g)?.length ?? 0;
+    if (!occurrences) continue;
+    // Trust the list only when it is one expression made wholly of string literals.
     const list = /setupFiles\s*:\s*(\[[^\]]*\]|'[^']*'|"[^"]*")/.exec(source);
-    const literals = [...(list?.[1] ?? '').matchAll(/'([^']*)'|"([^"]*)"/g)];
-    if (!literals.length) return true;
-    for (const [, single, double] of literals) {
-      entries.push(path.relative(directory, path.resolve(directory, single ?? double)));
+    const literal = /'([^'\\]*)'|"([^"\\]*)"/g;
+    if (occurrences > 1 || !list || list[1].replace(literal, '').replace(/[[\],\s]/g, ''))
+      return true;
+    for (const [, single, double] of list[1].matchAll(literal)) {
+      setups.push(path.relative(directory, path.resolve(directory, single ?? double)));
     }
   }
-  const existing = [...new Set(entries)].filter((file) => existsSync(path.join(directory, file)));
+  if (setups.some((file) => !existsSync(path.join(directory, file)))) return true;
+  const existing = [...new Set([...entries, ...setups])];
   if (!existing.length) return false;
   const reached = reachableSubjects(
     dependencyGraph(directory, existing, `vitest-graph-${label}`),
@@ -306,7 +311,17 @@ export function reachableSubjects(graph, tests) {
       if (dependency.couldNotResolve && !/^(\.|\/|@\/)/.test(dependency.module)) continue;
       if (dependency.couldNotResolve)
         throw new Error(`Unresolved test dependency: ${file} -> ${dependency.module}`);
-      if (dependency.resolved?.startsWith('src/')) visit(dependency.resolved);
+      // Follow every local module, including helpers outside src/; callers keep
+      // only mutation subjects from the result.
+      const target = dependency.resolved;
+      if (
+        target &&
+        !dependency.coreModule &&
+        !target.startsWith('../') &&
+        !path.isAbsolute(target) &&
+        !/(^|\/)node_modules\//.test(target)
+      )
+        visit(target);
     }
   }
   for (const file of tests) visit(file);

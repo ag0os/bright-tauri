@@ -33,8 +33,14 @@ Changes under `src/test/`, `vitest.config.*`, `stryker.config.*`, and
 `scripts/check-floor.mjs` select every TypeScript subject. A change under
 `src/test-utils/` selects every subject only when a Vitest entry reaches it in
 base or tip: any test file in the tree, any file under `src/test/`, or a
-`setupFiles` literal in `vitest.config.*` (a `setupFiles` the gate cannot read
-selects every subject). A file only Storybook loads, such as
+`setupFiles` entry in `vitest.config.*`. The gate trusts `setupFiles` only when
+it appears once and is a single string literal or an array made wholly of
+string literals; anything else (a variable, a template, a call, a comment in
+the list, a second occurrence), or a listed setup file that does not exist,
+selects every subject. Reach follows every local module, including helpers
+outside `src/` such as a `test-support/` bridge or a setup file's own imports,
+but never `node_modules`; only mutation subjects are selected from the result.
+A file only Storybook loads, such as
 `src/test-utils/tauriMocks.ts` today, selects nothing, because Stryker excludes
 `src/test-utils/` from its subjects.
 Package manifests and other floor scripts do not trigger full TypeScript runs. Base
@@ -53,8 +59,9 @@ proc-macro2 does, and also rejects an added tool-namespace test attribute
 (`rust_analyzer`, `miri`, `clippy`, `rustfmt` or `diagnostic`, then `::test`),
 because cargo-mutants skips any function whose attribute path ends in `test`.
 As a proposal the owner has not settled, an added `macro_rules!` or `unsafe fn`
-under `src-tauri/src` also fails: cargo-mutants generates no mutants inside
-either, and neither exists there today. This conservative text check can also reject examples in strings
+item (a name follows `fn`) under `src-tauri/src` also fails: cargo-mutants
+generates no mutants inside either, and neither exists there today. Function
+pointer types such as `unsafe fn(i32) -> i32` have no body and pass. This conservative text check can also reject examples in strings
 or comments. Suppressions belong only in the owned `stryker.config.mjs` or
 `src-tauri/.cargo/mutants.toml`, under owner review. Identity uses path, mutator, original source span,
 replacement, and trimmed containing lines, with occurrence counts for duplicates.
@@ -112,7 +119,10 @@ with an inner `#![cfg(test)]`, plus external `mod name;` declarations under a
 `#[cfg(...)]` that mentions `test`, with any visibility, comments between the
 attributes and `mod`, and custom `#[path]` filenames) also conservatively
 select all sources. A `cfg(not(test))` module counts too, erring toward a full
-run. Both trees
+run. Attributes are read string-aware; when the text before a `mod name;` cannot
+be read as comments and attributes (for example a `;` inside a `#[doc = "..."]`
+string, or brackets nested outside a string), the module also counts as a test.
+Both trees
 are inspected, so deleting a separate test still selects its subjects. Embedded
 tests select their containing source through the ordinary changed-file rule.
 There is no Rust import resolver installed; separate test selection is broader
@@ -134,7 +144,9 @@ other gate evidence. Timing on macOS is evidence about this machine, not a
 measurement of the Linux CI runner. The single required workflow job has a
 150-minute timeout, including setup. The earlier hosted checks step measured
 56 minutes; adding the owned Rust configuration now also triggers full Rust
-selection, measured at about 20 minutes locally. The larger timeout provides
+selection. Measured locally at 738bc93, full Rust selection took 1283 seconds
+for the base run and 1447 seconds for the tip run (about 45 minutes together),
+and the whole local `npm run ci` about 75 minutes. The larger timeout provides
 headroom for that additional work; the combined hosted runtime is unmeasured. Its Cargo cache key and restore prefix include Rust 1.99.0.
 The ten-minute typical-change budget and broader full-run costs remain distinct.
 Pushes to main compare HEAD with origin/main and normally select no changes;
@@ -179,8 +191,8 @@ such a module selects only its own file, so deleting or weakening the tests in
 exercise (for example `services/story_service.rs`, which has no tests of its
 own). This is within the ruling's letter ("where a test file is separate").
 Options for the owner: a full Rust run for any hunk inside a `cfg(test)`
-module (sound, unmeasured cost on most Rust PRs; full selection was about 20
-minutes locally); selecting every source under each `use crate::<module>` the
+module (sound, but it costs most Rust PRs a full run: 1283 seconds base plus
+1447 seconds tip locally); selecting every source under each `use crate::<module>` the
 changed test module imports (about 15 lines, conservative per module, does not
 follow callees); or leave as is.
 

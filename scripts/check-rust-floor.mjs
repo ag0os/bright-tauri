@@ -121,15 +121,20 @@ function separateRustTestNames(directory) {
   for (const file of globSync('src/**/*.rs', { cwd: path.join(directory, 'src-tauri') })) {
     const source = readFileSync(path.join(directory, 'src-tauri', file), 'utf8');
     // Conservative external test module discovery, including custom #[path].
-    // Attributes may interleave with comments and precede any visibility; any
-    // cfg mentioning test, such as all(test, ...), counts.
+    // Each `mod name;` takes the text since the previous `;`, `{` or `}`. When
+    // that text is not wholly comments and string-aware attributes (a `;` or a
+    // bracket inside an attribute string can cut it), the module counts as a
+    // test. Any outer cfg mentioning test, such as all(test, ...), counts.
     const trivia = String.raw`(?:\s|/\*[\s\S]*?\*/|//[^\n]*(?:\n|$))*`;
+    const attribute = String.raw`#!?\[(?:[^\]\["]|"(?:[^"\\]|\\.)*")*\]`;
+    const attributes = new RegExp(`^${trivia}((?:${attribute}${trivia})*)$`);
     const declaration = new RegExp(
-      `((?:#\\[[^\\]]*\\]${trivia})+)(?:pub${trivia}(?:\\([^)]*\\)${trivia})?)?mod${trivia}(?:r#)?(\\w+)${trivia};`,
+      `(?<=^|[;{}])([^;{}]*?)\\b(?:pub${trivia}(?:\\([^)]*\\)${trivia})?)?mod${trivia}(?:r#)?(\\w+)${trivia};`,
       'g',
     );
     for (const match of source.matchAll(declaration)) {
-      if (!/#\[\s*cfg\s*\([^\]]*\btest\b/.test(match[1])) continue;
+      const parsed = attributes.exec(match[1]);
+      if (parsed && !/#\[\s*cfg\s*\([^\]]*\btest\b/.test(parsed[1])) continue;
       names.add(match[2]);
       const custom = /#\[\s*path\s*=\s*"([^"]+)"\s*\]/.exec(match[1]);
       if (custom) names.add(path.basename(custom[1], '.rs'));
