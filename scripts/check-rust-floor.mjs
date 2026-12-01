@@ -119,7 +119,7 @@ function rustRun(directory, subjects, label) {
 // A small Rust lexer: comments (nested blocks), strings with escapes, raw,
 // byte and C strings, char literals versus lifetimes, identifiers and single
 // punctuation. Anything it cannot read throws.
-export function rustTokens(source) {
+function rustTokens(source) {
   const tokens = [];
   const patterns = [
     ['space', /\s+/uy],
@@ -165,7 +165,7 @@ export function rustTokens(source) {
 // External `mod name;` declarations whose outer cfg or cfg_attr mentions test
 // count as separate test modules, with their #[path] targets. Brackets must
 // balance across the file; otherwise the whole file is unreadable.
-export function rustTestModules(source) {
+function rustTestModules(source) {
   const tokens = rustTokens(source);
   const is = (token, type, value) =>
     token?.type === type && (value === undefined || token.value === value);
