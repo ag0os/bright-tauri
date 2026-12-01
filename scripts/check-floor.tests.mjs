@@ -331,7 +331,7 @@ test('CHECKS-004 changed paths are listed unquoted and unselectable paths fail c
   }
 });
 
-test('CHECKS-001 a setupFiles list the gate cannot fully read selects every subject', async () => {
+test('CHECKS-001 setupFiles expressions select what Vitest loads; a missing setup file selects every subject', async () => {
   const { rmSync } = await import('node:fs');
   const { vitestReaches } = await import('./check-floor.mjs');
   const files = {
@@ -356,7 +356,9 @@ test('CHECKS-001 a setupFiles list the gate cannot fully read selects every subj
   try {
     assert.equal(vitestReaches(understood, ['src/test-utils/shared.ts'], 'fixture'), true);
     assert.equal(vitestReaches(understood, ['src/test-utils/unused.ts'], 'fixture'), false);
-    assert.equal(vitestReaches(partial, ['src/test-utils/unused.ts'], 'fixture'), true);
+    // The variable entry is read through Vitest, not guessed: it reaches shared only.
+    assert.equal(vitestReaches(partial, ['src/test-utils/shared.ts'], 'fixture'), true);
+    assert.equal(vitestReaches(partial, ['src/test-utils/unused.ts'], 'fixture'), false);
     assert.equal(vitestReaches(missing, ['src/test-utils/unused.ts'], 'fixture'), true);
   } finally {
     for (const directory of [understood, partial, missing])
@@ -422,6 +424,98 @@ test('CHECKS-002 the unsafe fn proposal flags function items, not function point
         source,
       );
     }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    rmSync(tipDirectory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-001 Vitest entries come from Vitest config loading, including expressions, include and projects', async () => {
+  const { rmSync } = await import('node:fs');
+  const { vitestReaches } = await import('./check-floor.mjs');
+  const shared = {
+    'support/basic.ts': 'export const basic = 1;\n',
+    'support/setup.ts': "import '../src/test-utils/shared';\n",
+    'src/test-utils/shared.ts': 'export const shared = 1;\n',
+  };
+  const concat = await fixture({
+    ...shared,
+    'vitest.config.ts':
+      "const extra = ['./support/setup.ts'];\nexport default { test: { setupFiles: ['./support/basic.ts'] /* more */ .concat(extra) } };\n",
+  });
+  const include = await fixture({
+    'src/test-utils/shared.ts': 'export const shared = 1;\n',
+    'src/test-utils/skippedOnly.ts': 'export const skippedOnly = 1;\n',
+    'checks/a.check.ts': "import '../src/test-utils/shared';\n",
+    'src/skipped.test.ts': "import './test-utils/skippedOnly';\n",
+    'vitest.config.ts':
+      "export default { test: { include: ['checks/**/*.check.ts', 'src/**/*.test.ts'], exclude: ['**/skipped.test.ts', '**/node_modules/**'] } };\n",
+  });
+  const projects = await fixture({
+    'src/test-utils/shared.ts': 'export const shared = 1;\n',
+    'pa/setup.ts': "import '../src/test-utils/shared';\n",
+    'pa/a.test.ts': 'export {};\n',
+    'vitest.config.ts':
+      "export default { test: { projects: [{ test: { name: 'pa', include: ['pa/**/*.test.ts'], setupFiles: ['./pa/setup.ts'] } }] } };\n",
+  });
+  const broken = await fixture({
+    'src/test-utils/shared.ts': 'export const shared = 1;\n',
+    'vitest.config.ts': "import missing from './missing-config-helper';\nexport default missing;\n",
+  });
+  try {
+    assert.equal(vitestReaches(concat, ['src/test-utils/shared.ts'], 'fixture'), true, 'concat');
+    assert.equal(
+      vitestReaches(concat, ['src/test-utils/unused.ts'], 'fixture'),
+      false,
+      'concat control',
+    );
+    assert.equal(vitestReaches(include, ['src/test-utils/shared.ts'], 'fixture'), true, 'include');
+    assert.equal(
+      vitestReaches(include, ['src/test-utils/skippedOnly.ts'], 'fixture'),
+      false,
+      'exclude',
+    );
+    assert.equal(
+      vitestReaches(projects, ['src/test-utils/shared.ts'], 'fixture'),
+      true,
+      'projects',
+    );
+    assert.equal(
+      vitestReaches(broken, ['src/test-utils/shared.ts'], 'fixture'),
+      true,
+      'load error',
+    );
+  } finally {
+    for (const directory of [concat, include, projects, broken])
+      rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('CHECKS-002 the unsafe fn proposal recognises any Rust identifier start', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { assertNoSourceSuppressions } = await import('./check-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-unsafe-base-'));
+  const tipDirectory = mkdtempSync(path.join(tmpdir(), 'bright-unsafe-tip-'));
+  const file = 'src-tauri/src/unsafe_probe.rs';
+  const state = { directory, tipDirectory, changed: [file] };
+  try {
+    mkdirSync(path.join(tipDirectory, 'src-tauri/src'), { recursive: true });
+    for (const source of [
+      'unsafe fn \u03bb() {}',
+      'unsafe fn \u00e9t\u00e9() {}',
+      'unsafe fn _x() {}',
+    ]) {
+      writeFileSync(path.join(tipDirectory, file), source);
+      assert.throws(
+        () => assertNoSourceSuppressions(state, 'rust'),
+        /Code hidden from cargo-mutants/,
+        source,
+      );
+    }
+    writeFileSync(path.join(tipDirectory, file), 'pub type F = unsafe fn(u8);');
+    assert.doesNotThrow(() => assertNoSourceSuppressions(state, 'rust'));
   } finally {
     rmSync(directory, { recursive: true, force: true });
     rmSync(tipDirectory, { recursive: true, force: true });

@@ -140,3 +140,44 @@ test('CHECKS-001 a test module declaration whose attributes cannot be classified
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('CHECKS-001 Rust test module detection reads tokens, not text spans', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { rustFull } = await import('./check-rust-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-rust-test-modules-'));
+  try {
+    mkdirSync(path.join(directory, 'src-tauri/src'), { recursive: true });
+    writeFileSync(
+      path.join(directory, 'src-tauri/src/lib.rs'),
+      [
+        '#[cfg(test)]\n// setup notes;\nmod commented;',
+        '#[cfg(test)]\n#[path = "actual.rs"]\n#[doc = "a; b"]\nmod pathed;',
+        '#[cfg(any(feature = "]", test))]\nmod stringed;',
+        '#[cfg_attr(test, path = "attr_target.rs")]\nmod attributed;',
+        '#[cfg(feature = "test")]\nmod quoted;',
+        "fn f<'a>(x: &'a str) -> char { let _ = b']'; '}' }\n#[cfg(test)]\nmod after_chars;",
+        '/* outer /* nested ; */ still */\n#[cfg(test)]\nmod after_block;',
+      ].join('\n'),
+    );
+    for (const name of [
+      'commented',
+      'actual',
+      'stringed',
+      'attr_target',
+      'after_chars',
+      'after_block',
+    ]) {
+      assert.equal(rustFull({ directory, changed: [`src-tauri/src/${name}.rs`] }), true, name);
+    }
+    assert.equal(rustFull({ directory, changed: ['src-tauri/src/quoted.rs'] }), false, 'quoted');
+    writeFileSync(
+      path.join(directory, 'src-tauri/src/lib.rs'),
+      'mod plain;\n#[cfg(test)\nmod unbalanced;',
+    );
+    assert.equal(rustFull({ directory, changed: ['src-tauri/src/plain.rs'] }), true, 'unbalanced');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

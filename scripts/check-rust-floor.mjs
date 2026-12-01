@@ -116,42 +116,148 @@ function rustRun(directory, subjects, label) {
     readFileSync(path.join(directory, 'src-tauri', file), 'utf8'),
   );
 }
+// A small Rust lexer: comments (nested blocks), strings with escapes, raw,
+// byte and C strings, char literals versus lifetimes, identifiers and single
+// punctuation. Anything it cannot read throws.
+export function rustTokens(source) {
+  const tokens = [];
+  const patterns = [
+    ['space', /\s+/uy],
+    ['comment', /\/\/[^\n]*/uy],
+    ['string', /[bc]?r(#*)"[\s\S]*?"\1/uy],
+    ['string', /[bc]?"(?:[^"\\]|\\[\s\S])*"/uy],
+    ['char', /b?'(?:[^'\\\n]|\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}|[^xu\n]))'/uy],
+    ['lifetime', /'(?:r#)?[\p{XID_Start}_]\p{XID_Continue}*/uy],
+    ['ident', /(?:r#)?[\p{XID_Start}_]\p{XID_Continue}*/uy],
+    ['number', /[0-9][0-9A-Za-z_]*/uy],
+  ];
+  let index = 0;
+  next: while (index < source.length) {
+    if (source.startsWith('/*', index)) {
+      let depth = 0;
+      do {
+        const step = source.startsWith('/*', index) ? 1 : source.startsWith('*/', index) ? -1 : 0;
+        if (index >= source.length) throw new Error('Unterminated block comment');
+        depth += step;
+        index += step ? 2 : 1;
+      } while (depth > 0);
+      continue;
+    }
+    for (const [type, pattern] of patterns) {
+      pattern.lastIndex = index;
+      const match = pattern.exec(source);
+      if (!match) continue;
+      index = pattern.lastIndex;
+      if (type === 'string') {
+        const raw = /^[bc]?r(#*)"([\s\S]*)"\1$/u.exec(match[0]);
+        tokens.push({ type, value: raw ? raw[2] : match[0].replace(/^[bc]?"|"$/gu, '') });
+      } else if (type === 'ident') tokens.push({ type, value: match[0].replace(/^r#/u, '') });
+      else if (type !== 'space' && type !== 'comment') tokens.push({ type, value: match[0] });
+      continue next;
+    }
+    if (source[index] === '"' || source[index] === "'") throw new Error('Unreadable literal');
+    tokens.push({ type: 'punct', value: source[index] });
+    index++;
+  }
+  return tokens;
+}
+
+// External `mod name;` declarations whose outer cfg or cfg_attr mentions test
+// count as separate test modules, with their #[path] targets. Brackets must
+// balance across the file; otherwise the whole file is unreadable.
+export function rustTestModules(source) {
+  const tokens = rustTokens(source);
+  const is = (token, type, value) =>
+    token?.type === type && (value === undefined || token.value === value);
+  const close = { '(': ')', '[': ']', '{': '}' };
+  const group = (at) => {
+    const stack = [];
+    for (let index = at; index < tokens.length; index++) {
+      const { type, value } = tokens[index];
+      if (type !== 'punct') continue;
+      if (close[value]) stack.push(close[value]);
+      else if (Object.values(close).includes(value) && stack.pop() !== value)
+        throw new Error('Unbalanced brackets');
+      if (!stack.length) return index;
+    }
+    throw new Error('Unbalanced brackets');
+  };
+  const stack = [];
+  for (const { type, value } of tokens) {
+    if (type !== 'punct') continue;
+    if (close[value]) stack.push(close[value]);
+    else if (Object.values(close).includes(value) && stack.pop() !== value)
+      throw new Error('Unbalanced brackets');
+  }
+  if (stack.length) throw new Error('Unbalanced brackets');
+  const names = new Set();
+  let pending = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (is(token, 'punct', '#') && is(tokens[index + 1], 'punct', '[')) {
+      const end = group(index + 1);
+      pending.push(tokens.slice(index + 2, end));
+      index = end;
+    } else if (
+      is(token, 'punct', '#') &&
+      is(tokens[index + 1], 'punct', '!') &&
+      is(tokens[index + 2], 'punct', '[')
+    ) {
+      index = group(index + 2);
+      pending = [];
+    } else if (is(token, 'ident', 'pub')) {
+      if (is(tokens[index + 1], 'punct', '(')) index = group(index + 1);
+    } else if (
+      is(token, 'ident', 'mod') &&
+      is(tokens[index + 1], 'ident') &&
+      is(tokens[index + 2], 'punct', ';')
+    ) {
+      const test = pending.some(
+        (attribute) =>
+          (is(attribute[0], 'ident', 'cfg') || is(attribute[0], 'ident', 'cfg_attr')) &&
+          attribute.some((part) => is(part, 'ident', 'test')),
+      );
+      if (test) {
+        names.add(tokens[index + 1].value);
+        for (const attribute of pending) {
+          for (let at = 0; at < attribute.length; at++) {
+            if (!is(attribute[at], 'ident', 'path') || !is(attribute[at + 1], 'punct', '='))
+              continue;
+            if (!is(attribute[at + 2], 'string')) throw new Error('Unreadable module path');
+            names.add(path.basename(attribute[at + 2].value, '.rs'));
+          }
+        }
+      }
+      pending = [];
+      index += 2;
+    } else pending = [];
+  }
+  return names;
+}
+
+// Separate test module names in one tree, or null when a parent file cannot be
+// read, in which case every changed Rust source selects all.
 function separateRustTestNames(directory) {
   const names = new Set();
   for (const file of globSync('src/**/*.rs', { cwd: path.join(directory, 'src-tauri') })) {
     const source = readFileSync(path.join(directory, 'src-tauri', file), 'utf8');
-    // Conservative external test module discovery, including custom #[path].
-    // Each `mod name;` takes the text since the previous `;`, `{` or `}`. When
-    // that text is not wholly comments and string-aware attributes (a `;` or a
-    // bracket inside an attribute string can cut it), the module counts as a
-    // test. Any outer cfg mentioning test, such as all(test, ...), counts.
-    const trivia = String.raw`(?:\s|/\*[\s\S]*?\*/|//[^\n]*(?:\n|$))*`;
-    const attribute = String.raw`#!?\[(?:[^\]\["]|"(?:[^"\\]|\\.)*")*\]`;
-    const attributes = new RegExp(`^${trivia}((?:${attribute}${trivia})*)$`);
-    const declaration = new RegExp(
-      `(?<=^|[;{}])([^;{}]*?)\\b(?:pub${trivia}(?:\\([^)]*\\)${trivia})?)?mod${trivia}(?:r#)?(\\w+)${trivia};`,
-      'g',
-    );
-    for (const match of source.matchAll(declaration)) {
-      const parsed = attributes.exec(match[1]);
-      if (parsed && !/#\[\s*cfg\s*\([^\]]*\btest\b/.test(parsed[1])) continue;
-      names.add(match[2]);
-      const custom = /#\[\s*path\s*=\s*"([^"]+)"\s*\]/.exec(match[1]);
-      if (custom) names.add(path.basename(custom[1], '.rs'));
+    try {
+      for (const name of rustTestModules(source)) names.add(name);
+    } catch {
+      return null;
     }
   }
   return names;
 }
 export function rustFull(state) {
-  const separate = new Set([
-    ...separateRustTestNames(state.directory),
-    ...separateRustTestNames(root),
-  ]);
+  const trees = [separateRustTestNames(state.directory), separateRustTestNames(root)];
+  const separate = new Set(trees.flatMap((names) => [...(names ?? [])]));
   return state.changed.some((file) => {
     if (/^src-tauri\/(tests\/|\.cargo\/|Cargo\.(toml|lock)$|build\.rs$)/.test(file)) return true;
     // Without a Rust import resolver, separate test modules conservatively cover
     // every source. Check both trees so deletions retain their obligations.
     if (!/^src-tauri\/src\/.*\.rs$/.test(file)) return false;
+    if (trees.includes(null)) return true;
     if (
       file
         .slice(0, -3)

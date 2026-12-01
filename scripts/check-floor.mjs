@@ -17,6 +17,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -153,7 +154,9 @@ async function mutationRun(directory, selected, label) {
 }
 export function typescriptFull(changed) {
   return changed.some((file) =>
-    /^(src\/test\/|vitest\.config\.|stryker\.config\.|scripts\/check-floor\.mjs$)/.test(file),
+    /^(src\/test\/|vitest\.config\.|stryker\.config\.|scripts\/check-(floor|vitest-entries)\.mjs$)/.test(
+      file,
+    ),
   );
 }
 
@@ -194,7 +197,8 @@ export function assertNoSourceSuppressions(state, language) {
           [
             /^src-tauri\/src\/.*\.rs$/,
             new RegExp(
-              `\\bmacro_rules${trivia}!|\\bunsafe${trivia}(?:extern${trivia}(?:"[^"]*"${trivia})?)?fn${trivia}(?:r#)?[A-Za-z_]`,
+              `\\bmacro_rules${trivia}!|\\bunsafe${trivia}(?:extern${trivia}(?:"[^"]*"${trivia})?)?fn${trivia}(?:r#)?[\\p{XID_Start}_]`,
+              'u',
             ),
             'Code hidden from cargo-mutants (macro_rules! or unsafe fn) added',
           ],
@@ -221,7 +225,8 @@ export function assertNoSourceSuppressions(state, language) {
       : current;
     for (const [accepts, pattern, message] of checks) {
       if (!accepts.test(file)) continue;
-      const count = (source) => [...source.matchAll(new RegExp(pattern.source, 'g'))].length;
+      const count = (source) =>
+        [...source.matchAll(new RegExp(pattern.source, `${pattern.flags}g`))].length;
       if (pattern.test(added) || count(current) > count(previous)) {
         throw new Error(`${message} in ${file}; use the owned mutation configuration`);
       }
@@ -264,36 +269,48 @@ export function testSubjects(directory, changed, label) {
 }
 
 // Changed test utilities count as shared infrastructure only when a Vitest
-// entry (a test, a setup file or anything under src/test/) imports them.
+// entry imports them. Vitest itself loads each tree's config and lists the
+// entries (test files under its include/exclude, setupFiles and globalSetup of
+// every project); a load error, an unreadable shape or an entry outside the
+// tree selects every subject.
 export function vitestReaches(directory, files, label) {
-  const skip = /(^|\/)(node_modules|dist|src-tauri|reports|storybook-static|\.git|\.stryker-tmp)$/;
-  const entries = globSync(
-    ['**/*.{test,spec}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}', 'src/test/**/*.*'],
-    {
-      cwd: directory,
-      exclude: (entry) => skip.test(entry),
-    },
-  );
-  const setups = [];
-  for (const config of globSync('vitest.config.*', { cwd: directory })) {
-    const source = readFileSync(path.join(directory, config), 'utf8');
-    const occurrences = source.match(/setupFiles/g)?.length ?? 0;
-    if (!occurrences) continue;
-    // Trust the list only when it is one expression made wholly of string literals.
-    const list = /setupFiles\s*:\s*(\[[^\]]*\]|'[^']*'|"[^"]*")/.exec(source);
-    const literal = /'([^'\\]*)'|"([^"\\]*)"/g;
-    if (occurrences > 1 || !list || list[1].replace(literal, '').replace(/[[\],\s]/g, ''))
+  const scratch = mkdtempSync(path.join(tmpdir(), 'bright-vitest-entries-'));
+  let loaded;
+  try {
+    const start = performance.now();
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.join(root, 'scripts/check-vitest-entries.mjs'),
+        directory,
+        path.join(scratch, 'out.json'),
+      ],
+      { cwd: directory, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] },
+    );
+    console.log(`Vitest entries ${label}: ${((performance.now() - start) / 1000).toFixed(2)}s`);
+    if (result.error || result.status !== 0) {
+      console.log(`Vitest config could not be loaded in ${label}; selecting every subject.`);
       return true;
-    for (const [, single, double] of list[1].matchAll(literal)) {
-      setups.push(path.relative(directory, path.resolve(directory, single ?? double)));
     }
+    loaded = JSON.parse(readFileSync(path.join(scratch, 'out.json'), 'utf8'));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
-  if (setups.some((file) => !existsSync(path.join(directory, file)))) return true;
-  const existing = [...new Set([...entries, ...setups])];
-  if (!existing.length) return false;
+  const tree = realpathSync(directory);
+  const entries = [...new Set([...loaded.tests, ...loaded.setups])].map((file) =>
+    path.relative(tree, existsSync(file) ? realpathSync(file) : file),
+  );
+  if (
+    entries.some(
+      (file) =>
+        file.startsWith('..') || path.isAbsolute(file) || !existsSync(path.join(directory, file)),
+    )
+  )
+    return true;
+  if (!entries.length) return false;
   const reached = reachableSubjects(
-    dependencyGraph(directory, existing, `vitest-graph-${label}`),
-    existing,
+    dependencyGraph(directory, entries, `vitest-graph-${label}`),
+    entries,
   );
   return files.some((file) => reached.has(file));
 }

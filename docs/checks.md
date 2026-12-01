@@ -29,15 +29,19 @@ other than `@/` would be treated as a package until this rule names it. The
 graph uses TypeScript paths and includes type imports, without the health
 graph's test exclusions. Graph reports are retained alongside mutation reports.
 
-Changes under `src/test/`, `vitest.config.*`, `stryker.config.*`, and
-`scripts/check-floor.mjs` select every TypeScript subject. A change under
-`src/test-utils/` selects every subject only when a Vitest entry reaches it in
-base or tip: any test file in the tree, any file under `src/test/`, or a
-`setupFiles` entry in `vitest.config.*`. The gate trusts `setupFiles` only when
-it appears once and is a single string literal or an array made wholly of
-string literals; anything else (a variable, a template, a call, a comment in
-the list, a second occurrence), or a listed setup file that does not exist,
-selects every subject. Reach follows every local module, including helpers
+Changes under `src/test/`, `vitest.config.*`, `stryker.config.*`,
+`scripts/check-floor.mjs` and `scripts/check-vitest-entries.mjs` select every
+TypeScript subject. A change under `src/test-utils/` selects every subject only
+when a Vitest entry reaches it in base or tip. The entries come from Vitest
+itself: `scripts/check-vitest-entries.mjs` loads each tree's config with
+`createVitest` from `vitest/node` (tip's Vitest, logging silent, no watcher)
+and lists the test files under the configured `include` and `exclude`, plus
+`setupFiles` and `globalSetup`, for every project. Any expression form Vitest
+accepts is therefore read as Vitest reads it. A load error, a shape other than
+strings, or an entry that is missing or outside the tree selects every subject.
+Loading took about 4.5 seconds on the tip tree here (Vitest's test glob walks
+`src-tauri/target`) and about 0.2 seconds on a fresh base worktree; it runs only
+when a `src/test-utils/` file changes. Reach follows every local module, including helpers
 outside `src/` such as a `test-support/` bridge or a setup file's own imports,
 but never `node_modules`; only mutation subjects are selected from the result.
 A file only Storybook loads, such as
@@ -59,7 +63,7 @@ proc-macro2 does, and also rejects an added tool-namespace test attribute
 (`rust_analyzer`, `miri`, `clippy`, `rustfmt` or `diagnostic`, then `::test`),
 because cargo-mutants skips any function whose attribute path ends in `test`.
 As a proposal the owner has not settled, an added `macro_rules!` or `unsafe fn`
-item (a name follows `fn`) under `src-tauri/src` also fails: cargo-mutants
+item (any Rust identifier, Unicode included, follows `fn`) under `src-tauri/src` also fails: cargo-mutants
 generates no mutants inside either, and neither exists there today. Function
 pointer types such as `unsafe fn(i32) -> i32` have no body and pass. This conservative text check can also reject examples in strings
 or comments. Suppressions belong only in the owned `stryker.config.mjs` or
@@ -119,9 +123,14 @@ with an inner `#![cfg(test)]`, plus external `mod name;` declarations under a
 `#[cfg(...)]` that mentions `test`, with any visibility, comments between the
 attributes and `mod`, and custom `#[path]` filenames) also conservatively
 select all sources. A `cfg(not(test))` module counts too, erring toward a full
-run. Attributes are read string-aware; when the text before a `mod name;` cannot
-be read as comments and attributes (for example a `;` inside a `#[doc = "..."]`
-string, or brackets nested outside a string), the module also counts as a test.
+run. Parent files are read by a small Rust lexer (line and nested block
+comments, strings with escapes, raw, byte and C strings, char literals versus
+lifetimes). Attributes, `mod name;` items, `#[path]` values and cfg predicates
+come from its tokens: any `test` identifier in a `cfg` or `cfg_attr` attribute
+counts (a `"test"` string does not), and every `path = "..."` in the attribute
+list, including inside `cfg_attr`, names a target. A file the lexer cannot read,
+with unbalanced brackets, or with a non-string `path` value makes every changed
+Rust source select all.
 Both trees
 are inspected, so deleting a separate test still selects its subjects. Embedded
 tests select their containing source through the ordinary changed-file rule.
