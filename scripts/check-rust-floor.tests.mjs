@@ -220,3 +220,21 @@ test('CHECKS-001 an escaped #[path] string makes the parent unreadable, so every
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('CHECKS-005 Rust mutation builds use a dedicated target without debuginfo', async () => {
+  const path = await import('node:path');
+  const { rustMutationEnv } = await import('./check-rust-floor.mjs');
+  const environment = rustMutationEnv({
+    PATH: '/bin',
+    CARGO_TARGET_DIR: '/elsewhere',
+    CARGO_PROFILE_DEV_DEBUG: 'true',
+  });
+  assert.equal(environment.PATH, '/bin');
+  assert.equal(
+    environment.CARGO_TARGET_DIR,
+    path.join(process.cwd(), 'src-tauri/target/check-mutants'),
+  );
+  assert.notEqual(environment.CARGO_TARGET_DIR, path.join(process.cwd(), 'src-tauri/target'));
+  assert.equal(environment.CARGO_PROFILE_DEV_DEBUG, '0');
+  assert.equal(environment.CARGO_PROFILE_TEST_DEBUG, '0');
+});

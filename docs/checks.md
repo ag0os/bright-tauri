@@ -141,9 +141,20 @@ There is no Rust import resolver installed; separate test selection is broader
 than TypeScript. Removed or renamed files fail closed. Both Rust runs explicitly
 use the tip owned `src-tauri/.cargo/mutants.toml`, preventing differing exclusions
 from hiding base findings.
-There is no in-place mutation. Serial scratch runs share a build target cache
-at `src-tauri/target`, including across base and tip; they do not reuse test
-outcomes. Avoid concurrent Cargo or gate runs against that target.
+There is no in-place mutation. Serial scratch runs share a dedicated build
+target cache at `src-tauri/target/check-mutants`, including across base and
+tip; they do not reuse test outcomes. Mutation builds set
+`CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0`. On macOS a debug
+build keeps unpacked per-codegen-unit object files beside its binaries, and
+every mutant rebuild adds hundreds more that nothing removes. Gatekeeper's
+first-launch check of each freshly linked test binary slows with the size of
+that directory. At 840,000 files in `src-tauri/target/debug/deps` it took
+about 33 seconds per binary, so the baseline's two test binaries exceeded its
+60-second test timeout on every run. Without debuginfo no object files are
+kept, and test outcomes do not change. Timeouts still fail closed. Avoid
+concurrent Cargo or gate runs against that target. A `src-tauri/target` that
+earlier gate revisions filled can be reclaimed with `cargo clean`; the gate no
+longer builds into its `debug/` directory.
 
 Identity uses path, function, genre, replacement, exact original span and
 trimmed containing lines. Its context and duplicate limits match the TS floor.
@@ -156,9 +167,11 @@ other gate evidence. Timing on macOS is evidence about this machine, not a
 measurement of the Linux CI runner. The single required workflow job has a
 150-minute timeout, including setup. The earlier hosted checks step measured
 56 minutes; adding the owned Rust configuration now also triggers full Rust
-selection. Measured locally at 738bc93, full Rust selection took 1283 seconds
-for the base run and 1447 seconds for the tip run (about 45 minutes together),
-and the whole local `npm run ci` about 75 minutes. The larger timeout provides
+selection. Measured locally with the dedicated debuginfo-free target, full Rust
+selection took 424 seconds for the base run (including a cold dependency build)
+and 395 seconds for the tip run (about 14 minutes together). At 738bc93, with
+the shared target, it took 1283 and 1447 seconds, and the whole local
+`npm run ci` about 75 minutes. The larger timeout provides
 headroom for that additional work; the combined hosted runtime is unmeasured. Its Cargo cache key and restore prefix include Rust 1.99.0.
 The ten-minute typical-change budget and broader full-run costs remain distinct.
 Pushes to main compare HEAD with origin/main and normally select no changes;
@@ -203,8 +216,8 @@ such a module selects only its own file, so deleting or weakening the tests in
 exercise (for example `services/story_service.rs`, which has no tests of its
 own). This is within the ruling's letter ("where a test file is separate").
 Options for the owner: a full Rust run for any hunk inside a `cfg(test)`
-module (sound, but it costs most Rust PRs a full run: 1283 seconds base plus
-1447 seconds tip locally); selecting every source under each `use crate::<module>` the
+module (sound, but it costs most Rust PRs a full run: 424 seconds base plus
+395 seconds tip locally); selecting every source under each `use crate::<module>` the
 changed test module imports (about 15 lines, conservative per module, does not
 follow callees); or leave as is.
 

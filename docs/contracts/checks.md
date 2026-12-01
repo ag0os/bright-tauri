@@ -56,3 +56,9 @@ Proof: Gate regression test CHECKS-003 and recorded package-only probe in fix-re
 Reason: git quotes non-ASCII paths in newline output, and Stryker reads `mutate` entries as globs without dotfiles over `.ts`/`.tsx` only, so such a change would silently leave both floors.
 Kind: functional
 Proof: Gate regression test CHECKS-004. Changes are listed NUL-separated and unquoted. A changed path under `src/` or `src-tauri/src/` fails when it has a character outside `A-Za-z0-9._/-`, a dot-prefixed segment, or (non-test, under `src/`) a JS or TS module extension other than `.ts` or `.tsx`.
+
+### CHECKS-005 Rust mutation builds do not accumulate artifacts that slow later runs
+
+Reason: on macOS, debug builds keep unpacked object files beside the test binaries, every mutant adds hundreds, and Gatekeeper's first-launch check of each new test binary slows with that directory's size; at 840,000 files the unmutated baseline timed out on every run.
+Kind: functional
+Proof: Gate regression test CHECKS-005: mutation runs build into `src-tauri/target/check-mutants` with `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0`. Recorded red and green runs of `scripts/check-rust-floor.mjs` in fix3-report.md, fix round 7.
