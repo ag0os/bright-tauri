@@ -75,6 +75,23 @@ expressions on identical lines can swap outcomes without detection. See the
 script header for this deliberately conservative rule's limits. Reports retain
 all evidence; there is no editable survivor baseline.
 
+Inconclusive findings (owner ruling B5, 2026-12-02). Static (module-level)
+mutants run the whole suite, so under load one can end `Timeout` at the base,
+which Stryker counts as detected, and `Survived` at the tip on identical code.
+A new finding whose base mutant ended `Timeout` (same identity apart from the
+outcome category, counted per occurrence) is therefore inconclusive. The floor
+reruns Stryker once at base and tip with the same configuration, mutating only
+the files of the inconclusive findings, and fails only on a finding that
+reproduces: the rerun base detects the mutant and the rerun tip reports any
+bad outcome for it. It passes when the rerun base no longer detects it or the
+rerun tip detects it (a tip `Timeout` counts as detected, as in the main
+comparison). A rerun that cannot run, a mutant that ends `Timeout` at base
+again, or a mutant missing from either rerun report fails closed. Any other new
+finding fails at once and skips the rerun. The rerun costs time only on a run
+that would otherwise be red; its verdicts are kept in
+`reports/checks/mutation-rerun-verdicts.json`, with `mutation-inconclusive.json`
+and the `mutation-rerun-base.json` and `mutation-rerun-tip.json` reports.
+
 `npm run mutation` remains a full local run. The weekly workflow runs the full
 main tree and uploads its JSON/HTML reports and `survivors.json` for 90 days.
 Scheduled reporting carries broad debt visibility, not permission to skip
@@ -204,8 +221,9 @@ Package and Vitest configuration ownership remains an open decision.
 
 Open policies retained from the initial gate: one job without a matrix; Rust
 manifest full triggers and fail-closed timeouts; context-sensitive identities,
-duplicate limits and nondeterministic mutation outcomes; removed/renamed subjects
-requiring review; package/Vitest ownership. No retry or removal allowlist is added.
+duplicate limits and nondeterministic mutation outcomes other than base
+timeouts (rerun once, above); removed/renamed subjects requiring review;
+package/Vitest ownership. No other retry and no removal allowlist is added.
 
 ## Open items
 
