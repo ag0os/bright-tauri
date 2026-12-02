@@ -62,3 +62,9 @@ Proof: Gate regression test CHECKS-004. Changes are listed NUL-separated and unq
 Reason: on macOS, debug builds keep unpacked object files beside the test binaries, every mutant adds hundreds, and Gatekeeper's first-launch check of each new test binary slows with that directory's size; at 840,000 files the unmutated baseline timed out on every run.
 Kind: functional
 Proof: Gate regression test CHECKS-005 observes the options `rustRun` passes to its cargo-mutants spawn: the target is `src-tauri/target/check-mutants`, with `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0`. It does not cover debuginfo forced back through `RUSTFLAGS` or Cargo config; none is set in this repo. Recorded red and green runs of `scripts/check-rust-floor.mjs` in fix3-report.md, fix round 7.
+
+### CHECKS-006 A TypeScript finding whose base mutant timed out fails only if it reproduces
+
+Reason: a static mutant can end `Timeout` at the base under load, which counts as detected, and `Survived` at the tip on identical code, so the floor reported existing survivors as new (three runs of one PR gave 10, 17 and 1 such findings, each a different set). Owner ruling B5, 2026-12-02.
+Kind: functional
+Proof: Gate regression tests CHECKS-006 in `scripts/check-floor.tests.mjs`. A new finding whose base mutant ended `Timeout` is rerun once at base and tip, mutating only its file with the same configuration; it passes when the rerun base no longer detects it, fails when it reproduces (any bad outcome at the rerun tip against a detected rerun base), and fails closed when the rerun errors, times out again at base or lacks the mutant. Any other new finding fails without a rerun. Recorded live rerun on PR A's retained reports in b5-report.md for add-checks.
