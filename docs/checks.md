@@ -83,9 +83,11 @@ outcome category, counted per occurrence) is therefore inconclusive. The floor
 reruns Stryker once at base and tip with the same configuration, mutating only
 the files of the inconclusive findings, and fails only on a finding that
 reproduces: the rerun base detects the mutant and the rerun tip reports any
-bad outcome for it. It passes when the rerun base no longer detects it or the
-rerun tip detects it (a tip `Timeout` counts as detected, as in the main
-comparison). A rerun that cannot run, a mutant that ends `Timeout` at base
+bad outcome for it, of any category. It passes when the rerun base no longer
+detects it (any bad outcome, whatever its category) or the rerun tip detects
+it (a tip `Timeout` counts as detected, as in the main comparison). Rerun bad
+outcomes are counted per occurrence of the identity: each tip occurrence beyond
+the base's bad occurrences is one reproduction. A rerun that cannot run, a mutant that ends `Timeout` at base
 again, or a mutant missing from either rerun report fails closed. Any other new
 finding fails at once and skips the rerun. The rerun costs time only on a run
 that would otherwise be red; its verdicts are kept in

@@ -591,7 +591,7 @@ test('CHECKS-006 an inconclusive finding that reproduces on rerun fails', async 
     mutationCompare(floorState, fakeRunner(reports).runner),
     /1 inconclusive findings failed on rerun\nreproduced: /,
   );
-  // A category change on the same mutant reproduces too.
+  // Any bad tip category reproduces against a detected rerun base.
   reports['rerun-tip'] = report('return true;\n', 1, 'RuntimeError');
   await assert.rejects(mutationCompare(floorState, fakeRunner(reports).runner), /reproduced: /);
   // The rerun tip detecting it (Timeout counts as detected) clears it.
@@ -669,4 +669,58 @@ test('CHECKS-006 only base Timeouts are inconclusive, counted per occurrence', a
     /1 new findings[\s\S]*1 inconclusive \(base Timeout\), not rerun/,
   );
   assert.equal(duplicate.calls.length, 2);
+});
+
+test('CHECKS-006 reproduction needs a detected rerun base, whatever the bad categories', async () => {
+  const { mutationCompare } = await import('./check-floor.mjs');
+  const rerun = (base, tip) =>
+    fakeRunner({
+      base: report('return true;\n', 1, 'Timeout'),
+      tip: report('return true;\n', 1, 'Survived'),
+      'rerun-base': report('return true;\n', 1, base),
+      'rerun-tip': report('return true;\n', 1, tip),
+    }).runner;
+  // An undetected rerun base clears the finding, even when the categories differ.
+  await mutationCompare(floorState, rerun('Survived', 'RuntimeError'));
+  await mutationCompare(floorState, rerun('RuntimeError', 'Survived'));
+  await mutationCompare(floorState, rerun('NoCoverage', 'Ignored'));
+  // A detected rerun base with any bad tip outcome reproduces.
+  await assert.rejects(
+    mutationCompare(floorState, rerun('Killed', 'RuntimeError')),
+    /reproduced: /,
+  );
+  await assert.rejects(mutationCompare(floorState, rerun('Killed', 'Ignored')), /reproduced: /);
+});
+
+test('CHECKS-006 rerun reproduction counts occurrences of one identity', async () => {
+  const { mutationCompare } = await import('./check-floor.mjs');
+  const twice = (first, second) => {
+    const result = report('return true;\nreturn true;\n', 1, first);
+    const [mutant] = result.files['src/example.ts'].mutants;
+    result.files['src/example.ts'].mutants.push({
+      ...mutant,
+      status: second,
+      location: { start: { line: 2, column: 8 }, end: { line: 2, column: 12 } },
+    });
+    return result;
+  };
+  // Main: one existing survivor and one base Timeout, both surviving at tip.
+  const main = { base: twice('Survived', 'Timeout'), tip: twice('Survived', 'Survived') };
+  const run = (base, tip) => fakeRunner({ ...main, 'rerun-base': base, 'rerun-tip': tip }).runner;
+  // The existing survivor pairs with one bad occurrence at each side.
+  await mutationCompare(
+    floorState,
+    run(twice('Survived', 'RuntimeError'), twice('Survived', 'Survived')),
+  );
+  await mutationCompare(
+    floorState,
+    run(twice('Survived', 'Killed'), twice('RuntimeError', 'Killed')),
+  );
+  await assert.rejects(
+    mutationCompare(
+      floorState,
+      run(twice('Survived', 'Killed'), twice('Survived', 'RuntimeError')),
+    ),
+    /reproduced: /,
+  );
 });

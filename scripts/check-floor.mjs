@@ -243,11 +243,12 @@ function rerunVerdicts(inconclusive, rerunBase, rerunTip) {
   const inBase = counted(mutantIdentities(rerunBase));
   const inTip = counted(mutantIdentities(rerunTip));
   const timedOut = counted(mutantIdentities(rerunBase, 'Timeout'));
-  // Any new rerun finding on the same mutant reproduces, whatever its category,
-  // as a category change is a new finding in the main comparison too.
-  const reproduced = counted(
-    newFindings(badMutants(rerunBase), badMutants(rerunTip)).map(identityOf),
-  );
+  // Reproduced: detected at the rerun base and a bad outcome at the rerun tip.
+  // Bad outcomes are counted per identity, ignoring their category, so each tip
+  // occurrence beyond the base's bad occurrences is one reproduction, and a
+  // rerun base with any bad outcome clears its finding.
+  const undetected = (report) => badMutants(report).map(identityOf);
+  const reproduced = counted(newFindings(undetected(rerunBase), undetected(rerunTip)));
   return inconclusive.map((finding) => {
     const identity = identityOf(finding);
     const present = [inBase.take(identity), inTip.take(identity)].every(Boolean);
