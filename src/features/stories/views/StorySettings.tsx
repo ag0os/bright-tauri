@@ -37,7 +37,7 @@ export function StorySettings() {
   const [formData, setFormData] = useState({
     title: '',
     description: '',
-    storyType: 'chapter' as StoryType,
+    storyType: 'novel' as StoryType,
     targetWordCount: '',
   });
 

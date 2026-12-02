@@ -2,12 +2,12 @@
  * Contract tests for the Create Story modal (docs/contracts/create-story-modal.md).
  */
 
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useContainersStore } from '@/features/containers/stores/useContainersStore';
 import { CreateStoryModal } from '@/features/stories/components/CreateStoryModal';
 import { useUniverseStore } from '@/features/universe/stores/useUniverseStore';
-import { renderWithProviders } from '@/test/utils';
+import { mockTauriInvoke, renderWithProviders } from '@/test/utils';
 import type { Container, Universe } from '@/types';
 
 const universe: Universe = {
@@ -46,31 +46,49 @@ function container(
   };
 }
 
+const containers = [
+  container('series-1', 'The Tides', 'series'),
+  container('novel-1', 'Book One', 'novel', 'series-1'),
+  container('collection-1', 'Harbor Sketches', 'collection'),
+  container('novel-2', 'Inland', 'novel', null, 'universe-2'),
+];
+
+const offeredLeaves = [
+  ['', 'Standalone (no container)'],
+  ['novel-1', 'Book One'],
+  ['collection-1', 'Harbor Sketches'],
+];
+
+function containerOptions() {
+  return within(screen.getByRole('combobox', { name: /container/i }))
+    .getAllByRole('option')
+    .map((option) => [(option as HTMLOptionElement).value, option.textContent]);
+}
+
 describe('CreateStoryModal Contract', () => {
   beforeEach(() => {
     useUniverseStore.setState({ currentUniverse: universe });
-    useContainersStore.setState({
-      containers: [
-        container('series-1', 'The Tides', 'series'),
-        container('novel-1', 'Book One', 'novel', 'series-1'),
-        container('collection-1', 'Harbor Sketches', 'collection'),
-        container('novel-2', 'Inland', 'novel', null, 'universe-2'),
-      ],
-    });
+    useContainersStore.setState({ containers });
+    mockTauriInvoke('list_containers', containers);
   });
 
   it('CREATE-STORY-001 the Container field offers Standalone and only leaf containers of the current universe', () => {
     renderWithProviders(<CreateStoryModal onClose={vi.fn()} />);
 
-    const field = screen.getByRole('combobox', { name: /container/i });
-    const options = within(field)
-      .getAllByRole('option')
-      .map((option) => [(option as HTMLOptionElement).value, option.textContent]);
+    expect(containerOptions()).toEqual(offeredLeaves);
+  });
 
-    expect(options).toEqual([
-      ['', 'Standalone (no container)'],
-      ['novel-1', 'Book One'],
-      ['collection-1', 'Harbor Sketches'],
-    ]);
+  it('CREATE-STORY-001 containers loaded after the modal opens are filtered the same way', async () => {
+    useContainersStore.setState({ containers: [] });
+    renderWithProviders(<CreateStoryModal onClose={vi.fn()} />);
+
+    await waitFor(() => expect(containerOptions()).toEqual(offeredLeaves));
+  });
+
+  it('CREATE-STORY-001 with no current universe only Standalone is offered', () => {
+    useUniverseStore.setState({ currentUniverse: null });
+    renderWithProviders(<CreateStoryModal onClose={vi.fn()} />);
+
+    expect(containerOptions()).toEqual([['', 'Standalone (no container)']]);
   });
 });

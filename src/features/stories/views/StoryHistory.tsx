@@ -135,9 +135,8 @@ export function StoryHistory() {
     [storyId, restoringId, snapshots, maxSnapshotsPerVersion, showSuccess, showError, getStory],
   );
 
-  const confirmRestore = async () => {
-    if (!pendingRestore) return;
-    await handleRestore(pendingRestore.id);
+  const confirmRestore = async (snapshotId: string) => {
+    await handleRestore(snapshotId);
     setPendingRestore(null);
   };
 
@@ -239,31 +238,30 @@ export function StoryHistory() {
         )}
       </div>
 
-      <ConfirmationModal
-        isOpen={pendingRestore !== null}
-        title="Restore this snapshot?"
-        message={
-          pendingRestore && (
+      {pendingRestore && (
+        <ConfirmationModal
+          isOpen
+          title="Restore this snapshot?"
+          message={
             <>
               <p>
-                Your current text stays in history. The story will open at the snapshot from{' '}
-                {formatTimestamp(pendingRestore.createdAt)}.
+                {`Your current text stays in history. The story will open at the snapshot from ${formatTimestamp(pendingRestore.createdAt)}.`}
               </p>
+              {/* Restoring adds a snapshot, so at the limit the oldest one is pruned. */}
               {snapshots.length >= maxSnapshotsPerVersion && (
                 <p>
-                  You're at your limit of {maxSnapshotsPerVersion} snapshots, so the oldest will be
-                  removed.
+                  {`You're at your limit of ${maxSnapshotsPerVersion} snapshots, so the oldest will be removed.`}
                 </p>
               )}
             </>
-          )
-        }
-        confirmText="Restore"
-        variant="warning"
-        onConfirm={confirmRestore}
-        onCancel={() => setPendingRestore(null)}
-        isProcessing={restoringId !== null}
-      />
+          }
+          confirmText="Restore"
+          variant="warning"
+          onConfirm={() => confirmRestore(pendingRestore.id)}
+          onCancel={() => setPendingRestore(null)}
+          isProcessing={restoringId !== null}
+        />
+      )}
     </div>
   );
 }
