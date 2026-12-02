@@ -4,7 +4,7 @@
  * Tests for the snapshot history view (Database-Only Versioning).
  */
 
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSettingsStore } from '@/features/settings/stores/useSettingsStore';
@@ -203,6 +203,7 @@ describe('StoryHistory', () => {
 
     const restoreButton = screen.getByRole('button', { name: /restore this snapshot/i });
     await user.click(restoreButton);
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Restore' }));
 
     await waitFor(() => {
       expect(mockShowSuccess).toHaveBeenCalledWith('Snapshot restored successfully');
