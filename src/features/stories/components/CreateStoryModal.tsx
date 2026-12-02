@@ -5,7 +5,7 @@
  */
 
 import { X } from '@phosphor-icons/react';
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useState } from 'react';
 import { useContainersStore } from '@/features/containers/stores/useContainersStore';
 import { useStoriesStore } from '@/features/stories/stores/useStoriesStore';
 import { useUniverseStore } from '@/features/universe/stores/useUniverseStore';
@@ -49,10 +49,18 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
     }
   }, [currentUniverse, containers.length]);
 
-  // Show all containers - backend will validate when creating story
-  // A container can hold stories if it doesn't have child containers
-  // Backend has leaf protection to prevent adding stories to containers with children
-  const availableContainers = containers;
+  // Only leaf containers of this universe can hold a story; the backend rejects
+  // a story in a container that has child containers. The store may still hold
+  // another universe's list, since it reloads only when empty.
+  const availableContainers = useMemo(
+    () =>
+      containers.filter(
+        (container) =>
+          container.universeId === currentUniverse?.id &&
+          !containers.some((other) => other.parentContainerId === container.id),
+      ),
+    [containers, currentUniverse],
+  );
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
