@@ -35,12 +35,36 @@ const story = {
   activeSnapshotId: 'snapshot-2',
 } as StoryDetail;
 
-const limitSentence = /limit of \d+ snapshots, so the oldest will be removed/;
+// Two older snapshots beyond the fixture, for histories above the limit.
+const olderSnapshots: StorySnapshot[] = ['2026-01-19T12:00:00Z', '2026-01-18T12:00:00Z'].map(
+  (createdAt, index) => ({
+    id: `snapshot-older-${index}`,
+    versionId: 'version-1',
+    content: '{"root":{"children":[]}}',
+    createdAt,
+  }),
+);
+
+// The selected snapshot's time, localized the way the view formats it.
+const selectedTime = new Date(snapshots[1].createdAt).toLocaleString('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+  hour12: true,
+});
+
+function dialogText(limitWarning = '') {
+  return `Restore this snapshot?Your current text stays in history. The story will open at the snapshot from ${selectedTime}.${limitWarning}CancelRestore`;
+}
 
 async function openRestoreDialog() {
   const user = userEvent.setup();
   renderWithProviders(<StoryHistory />);
-  await user.click(await screen.findByRole('button', { name: /restore this snapshot/i }));
+  // The first Restore button belongs to snapshot-1, the newest one that is not current.
+  const [restore] = await screen.findAllByRole('button', { name: /restore this snapshot/i });
+  await user.click(restore);
   return { user, dialog: screen.getByRole('dialog') };
 }
 
@@ -55,18 +79,26 @@ describe('StoryHistory restore dialog', () => {
   it('names the snapshot time and says the current text stays in history', async () => {
     const { dialog } = await openRestoreDialog();
 
-    expect(dialog).toHaveTextContent(
-      /^Restore this snapshot\?Your current text stays in history\. The story will open at the snapshot from Jan 2\d, 2026,? \d{1,2}:\d{2} [AP]M\.Cancel/,
-    );
-    expect(dialog).not.toHaveTextContent(limitSentence);
+    expect(dialog.textContent).toBe(dialogText());
   });
 
   it('warns that the oldest snapshot goes when the version is at its limit', async () => {
     useSettingsStore.setState({ maxSnapshotsPerVersion: 2 });
     const { dialog } = await openRestoreDialog();
 
-    expect(dialog).toHaveTextContent(
-      "You're at your limit of 2 snapshots, so the oldest will be removed.",
+    expect(dialog.textContent).toBe(
+      dialogText("You're at your limit of 2 snapshots, so the oldest will be removed."),
+    );
+  });
+
+  it('says how many snapshots go when the version is above its limit', async () => {
+    // Four snapshots and a limit of 2: the restore adds one, then keeps 2, so 3 go.
+    mockTauriInvoke('list_story_snapshots', [...snapshots, ...olderSnapshots]);
+    useSettingsStore.setState({ maxSnapshotsPerVersion: 2 });
+    const { dialog } = await openRestoreDialog();
+
+    expect(dialog.textContent).toBe(
+      dialogText("You're over your limit of 2 snapshots, so the 3 oldest will be removed."),
     );
   });
 
@@ -74,7 +106,7 @@ describe('StoryHistory restore dialog', () => {
     useSettingsStore.setState({ maxSnapshotsPerVersion: 3 });
     const { dialog } = await openRestoreDialog();
 
-    expect(dialog).not.toHaveTextContent(limitSentence);
+    expect(dialog.textContent).toBe(dialogText());
   });
 
   it('locks the dialog while the restore runs', async () => {

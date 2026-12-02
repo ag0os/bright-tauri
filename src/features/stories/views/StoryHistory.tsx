@@ -135,6 +135,10 @@ export function StoryHistory() {
     [storyId, restoringId, snapshots, maxSnapshotsPerVersion, showSuccess, showError, getStory],
   );
 
+  // Restoring adds a snapshot, then the backend keeps only the newest
+  // maxSnapshotsPerVersion, so this many of the oldest are deleted.
+  const prunedOnRestore = snapshots.length + 1 - maxSnapshotsPerVersion;
+
   const confirmRestore = async (snapshotId: string) => {
     await handleRestore(snapshotId);
     setPendingRestore(null);
@@ -247,10 +251,11 @@ export function StoryHistory() {
               <p>
                 {`Your current text stays in history. The story will open at the snapshot from ${formatTimestamp(pendingRestore.createdAt)}.`}
               </p>
-              {/* Restoring adds a snapshot, so at the limit the oldest one is pruned. */}
-              {snapshots.length >= maxSnapshotsPerVersion && (
+              {prunedOnRestore > 0 && (
                 <p>
-                  {`You're at your limit of ${maxSnapshotsPerVersion} snapshots, so the oldest will be removed.`}
+                  {prunedOnRestore === 1
+                    ? `You're at your limit of ${maxSnapshotsPerVersion} snapshots, so the oldest will be removed.`
+                    : `You're over your limit of ${maxSnapshotsPerVersion} snapshots, so the ${prunedOnRestore} oldest will be removed.`}
                 </p>
               )}
             </>
