@@ -94,5 +94,6 @@ describe('StoryHistory Contract', () => {
     await waitFor(() => expect(restoreCalls()).toHaveLength(1));
     expect(restoreCalls()[0][1]).toMatchObject({ storyId: story.id, snapshotId: 'snapshot-1' });
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('heading', { name: 'Snapshots' })).toBeInTheDocument();
   });
 });
