@@ -9,6 +9,7 @@ import { type FormEvent, useEffect, useState } from 'react';
 import { useContainersStore } from '@/features/containers/stores/useContainersStore';
 import { useStoriesStore } from '@/features/stories/stores/useStoriesStore';
 import { useUniverseStore } from '@/features/universe/stores/useUniverseStore';
+import { STORY_TYPE_OPTIONS } from '@/shared/config/filter-options';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
 import type { StoryType } from '@/types';
 import '@/design-system/tokens/colors/ink-and-paper.css';
@@ -22,18 +23,6 @@ interface CreateStoryModalProps {
   onClose: () => void;
   containerId?: string; // If provided, story will be created in this container
 }
-
-// Content-only story types (no container types like 'novel', 'series')
-const storyTypeOptions: { value: StoryType; label: string }[] = [
-  { value: 'chapter', label: 'Chapter' },
-  { value: 'scene', label: 'Scene' },
-  { value: 'short-story', label: 'Short Story' },
-  { value: 'episode', label: 'Episode' },
-  { value: 'poem', label: 'Poem' },
-  { value: 'outline', label: 'Outline' },
-  { value: 'treatment', label: 'Treatment' },
-  { value: 'screenplay', label: 'Screenplay' },
-];
 
 export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps) {
   const navigate = useNavigationStore((state) => state.navigate);
@@ -287,7 +276,7 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
                     color: 'var(--fg1)',
                   }}
                 >
-                  {storyTypeOptions.map((option) => (
+                  {STORY_TYPE_OPTIONS.map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
                     </option>
