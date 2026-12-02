@@ -115,8 +115,10 @@ export function badMutants(report) {
   }
   return result;
 }
-async function mutationRun(directory, selected, label) {
-  if (!selected.length) return [];
+// The live runner: Stryker on `selected` in `directory`, with the tree's own
+// configuration, returning the parsed JSON report.
+export async function strykerRun(directory, selected, label) {
+  if (!selected.length) return { files: {} };
   const configFile = path.join(directory, '.check-stryker.config.mjs');
   const report = path.join(output, `mutation-${label}.json`);
   rmSync(report, { force: true });
@@ -147,10 +149,17 @@ async function mutationRun(directory, selected, label) {
           ].includes(m.status),
       );
     if (pending.length) throw new Error('Incomplete mutation results');
-    return badMutants(data);
+    return data;
   } finally {
     rmSync(configFile, { force: true });
   }
+}
+
+// `runner(directory, files, label)` returns a Stryker JSON report; tests inject it.
+export async function mutationCompare({ baseDirectory, tipDirectory, base, tip }, runner) {
+  const baseReport = await runner(baseDirectory, base, 'base');
+  const tipReport = await runner(tipDirectory, tip, 'tip');
+  compare(badMutants(baseReport), badMutants(tipReport), 'mutation');
 }
 export function typescriptFull(changed) {
   return changed.some((file) =>
@@ -382,10 +391,9 @@ async function mutationFloor(state) {
   const missing = base.filter((file) => !tip.includes(file));
   if (missing.length)
     throw new Error(`Removed or renamed mutation subjects require review: ${missing.join(', ')}`);
-  compare(
-    await mutationRun(state.directory, base, 'base'),
-    await mutationRun(root, tip, 'tip'),
-    'mutation',
+  await mutationCompare(
+    { baseDirectory: state.directory, tipDirectory: root, base, tip },
+    strykerRun,
   );
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
