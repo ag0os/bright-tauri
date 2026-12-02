@@ -171,9 +171,13 @@ that directory. At 840,000 files in `src-tauri/target/debug/deps` it took
 about 33 seconds per binary, so the baseline's two test binaries exceeded its
 60-second test timeout on every run. Without debuginfo no object files are
 kept, and test outcomes do not change. Timeouts still fail closed. Avoid
-concurrent Cargo or gate runs against that target. A `src-tauri/target` that
-earlier gate revisions filled can be reclaimed with `cargo clean`; the gate no
-longer builds into its `debug/` directory.
+concurrent Cargo or gate runs against that target. Only the Rust mutation
+floor moved: `cargo test` in `scripts/ci.mjs` and clippy in `lint:rust` still
+build into `src-tauri/target/debug` with debuginfo, so on macOS that directory
+still gains object files on each Rust source change (per change, not per
+mutant). Deleting `src-tauri/target/debug` reclaims what earlier gate revisions
+left there; `cargo clean` removes all of `src-tauri/target`, including
+`check-mutants`, so the next gate run pays a cold dependency build again.
 
 Identity uses path, function, genre, replacement, exact original span and
 trimmed containing lines. Its context and duplicate limits match the TS floor.

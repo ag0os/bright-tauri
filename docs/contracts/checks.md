@@ -61,7 +61,7 @@ Proof: Gate regression test CHECKS-004. Changes are listed NUL-separated and unq
 
 Reason: on macOS, debug builds keep unpacked object files beside the test binaries, every mutant adds hundreds, and Gatekeeper's first-launch check of each new test binary slows with that directory's size; at 840,000 files the unmutated baseline timed out on every run.
 Kind: functional
-Proof: Gate regression test CHECKS-005: mutation runs build into `src-tauri/target/check-mutants` with `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0`. Recorded red and green runs of `scripts/check-rust-floor.mjs` in fix3-report.md, fix round 7.
+Proof: Gate regression test CHECKS-005 observes the options `rustRun` passes to its cargo-mutants spawn: the target is `src-tauri/target/check-mutants`, with `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0`. It does not cover debuginfo forced back through `RUSTFLAGS` or Cargo config; none is set in this repo. Recorded red and green runs of `scripts/check-rust-floor.mjs` in fix3-report.md, fix round 7.
 
 ### CHECKS-006 A TypeScript finding whose base mutant timed out fails only if it reproduces
 
