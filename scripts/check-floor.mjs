@@ -47,13 +47,7 @@ export function save(name, value) {
   writeFileSync(path.join(output, name), `${JSON.stringify(value, null, 2)}\n`);
 }
 export function compare(base, tip, label) {
-  const counts = new Map();
-  for (const key of base) counts.set(key, (counts.get(key) ?? 0) + 1);
-  const added = [];
-  for (const key of tip) {
-    if (counts.get(key)) counts.set(key, counts.get(key) - 1);
-    else added.push(key);
-  }
+  const added = newFindings(base, tip);
   save(`${label}-new.json`, added);
   if (added.length) throw new Error(`${label}: ${added.length} new findings\n${added.join('\n')}`);
   console.log(`${label}: no new findings (${base.length} base, ${tip.length} tip).`);
@@ -89,17 +83,20 @@ async function subjects(directory) {
   const exclude = config.mutate.filter((pattern) => pattern.startsWith('!')).map((p) => p.slice(1));
   return [...globSync(positive, { cwd: directory, exclude })].sort();
 }
-export function badMutants(report) {
+// Identity without the outcome category: path, mutator, span, replacement and
+// trimmed containing lines, for every mutant whose status passes `accept`.
+function identities(report, accept) {
   const result = [];
   for (const [file, entry] of Object.entries(report.files)) {
     const lines = entry.source.split('\n');
     const offset = ({ line, column }) =>
       lines.slice(0, line - 1).reduce((n, s) => n + s.length + 1, 0) + column - 1;
     for (const mutant of entry.mutants) {
-      if (!['Survived', 'NoCoverage', 'RuntimeError', 'Ignored'].includes(mutant.status)) continue;
+      if (!accept(mutant.status)) continue;
       const { start, end } = mutant.location;
-      result.push(
-        JSON.stringify([
+      result.push({
+        status: mutant.status,
+        identity: [
           file,
           mutant.mutatorName,
           entry.source.slice(offset(start), offset(end)),
@@ -108,16 +105,48 @@ export function badMutants(report) {
             .slice(start.line - 1, end.line)
             .join('\n')
             .trim(),
-          ['RuntimeError', 'Ignored'].includes(mutant.status) ? mutant.status : 'Uncaught',
-        ]),
-      );
+        ],
+      });
     }
   }
   return result;
 }
+export function badMutants(report) {
+  return identities(report, (status) =>
+    ['Survived', 'NoCoverage', 'RuntimeError', 'Ignored'].includes(status),
+  ).map(({ status, identity }) =>
+    JSON.stringify([
+      ...identity,
+      ['RuntimeError', 'Ignored'].includes(status) ? status : 'Uncaught',
+    ]),
+  );
+}
+// Keys comparable with a finding's identity (see `identityOf`).
+function mutantIdentities(report, status) {
+  return identities(report, (s) => status === undefined || s === status).map(({ identity }) =>
+    JSON.stringify(identity),
+  );
+}
+const identityOf = (finding) => JSON.stringify(JSON.parse(finding).slice(0, 5));
+// Occurrence counts, consumed by `take`, so one key matches at most once per occurrence.
+function counted(keys) {
+  const counts = new Map();
+  for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+  return {
+    take(key) {
+      if (!counts.get(key)) return false;
+      counts.set(key, counts.get(key) - 1);
+      return true;
+    },
+  };
+}
+function newFindings(base, tip) {
+  const counts = counted(base);
+  return tip.filter((key) => !counts.take(key));
+}
 // The live runner: Stryker on `selected` in `directory`, with the tree's own
 // configuration, returning the parsed JSON report.
-export async function strykerRun(directory, selected, label) {
+async function strykerRun(directory, selected, label) {
   if (!selected.length) return { files: {} };
   const configFile = path.join(directory, '.check-stryker.config.mjs');
   const report = path.join(output, `mutation-${label}.json`);
@@ -156,10 +185,81 @@ export async function strykerRun(directory, selected, label) {
 }
 
 // `runner(directory, files, label)` returns a Stryker JSON report; tests inject it.
+// A new finding whose base mutant ended Timeout is inconclusive: under load a
+// static mutant can time out at base (counted as detected) and survive at tip.
+// Those findings' files are mutated once more on both sides with the same
+// configuration, and a finding fails only if it reproduces under the same
+// identity. Any other new finding fails at once without a rerun. A rerun that
+// cannot run, times out again at base, or lacks the mutant fails closed.
 export async function mutationCompare({ baseDirectory, tipDirectory, base, tip }, runner) {
   const baseReport = await runner(baseDirectory, base, 'base');
   const tipReport = await runner(tipDirectory, tip, 'tip');
-  compare(badMutants(baseReport), badMutants(tipReport), 'mutation');
+  const baseBad = badMutants(baseReport);
+  const tipBad = badMutants(tipReport);
+  const added = newFindings(baseBad, tipBad);
+  const timeouts = counted(mutantIdentities(baseReport, 'Timeout'));
+  const inconclusive = [];
+  const conclusive = [];
+  for (const finding of added)
+    (timeouts.take(identityOf(finding)) ? inconclusive : conclusive).push(finding);
+  save('mutation-new.json', added);
+  save('mutation-inconclusive.json', inconclusive);
+  if (conclusive.length)
+    throw new Error(
+      `mutation: ${conclusive.length} new findings\n${conclusive.join('\n')}` +
+        (inconclusive.length
+          ? `\n${inconclusive.length} inconclusive (base Timeout), not rerun:\n${inconclusive.join('\n')}`
+          : ''),
+    );
+  if (!inconclusive.length) {
+    console.log(`mutation: no new findings (${baseBad.length} base, ${tipBad.length} tip).`);
+    return;
+  }
+  const files = [...new Set(inconclusive.map((finding) => JSON.parse(finding)[0]))].sort();
+  console.log(
+    `mutation: ${inconclusive.length} inconclusive findings (base Timeout); rerunning ${files.join(', ')}`,
+  );
+  const start = performance.now();
+  const rerunBase = await runner(baseDirectory, files, 'rerun-base');
+  const rerunTip = await runner(tipDirectory, files, 'rerun-tip');
+  console.log(`Mutation rerun: ${((performance.now() - start) / 1000).toFixed(2)}s`);
+  const verdicts = rerunVerdicts(inconclusive, rerunBase, rerunTip);
+  save('mutation-rerun-verdicts.json', verdicts);
+  const failed = verdicts.filter(({ verdict }) => verdict !== 'not reproduced');
+  if (failed.length)
+    throw new Error(
+      `mutation: ${failed.length} inconclusive findings failed on rerun\n${failed
+        .map(({ finding, verdict }) => `${verdict}: ${finding}`)
+        .join('\n')}`,
+    );
+  console.log(
+    `mutation: no new findings; ${inconclusive.length} inconclusive findings did not reproduce (${baseBad.length} base, ${tipBad.length} tip).`,
+  );
+}
+
+// Order matters: a mutant missing from either rerun report, or timing out again
+// at base, is doubt and fails closed before reproduction is judged.
+function rerunVerdicts(inconclusive, rerunBase, rerunTip) {
+  const inBase = counted(mutantIdentities(rerunBase));
+  const inTip = counted(mutantIdentities(rerunTip));
+  const timedOut = counted(mutantIdentities(rerunBase, 'Timeout'));
+  // Any new rerun finding on the same mutant reproduces, whatever its category,
+  // as a category change is a new finding in the main comparison too.
+  const reproduced = counted(
+    newFindings(badMutants(rerunBase), badMutants(rerunTip)).map(identityOf),
+  );
+  return inconclusive.map((finding) => {
+    const identity = identityOf(finding);
+    const present = [inBase.take(identity), inTip.take(identity)].every(Boolean);
+    const verdict = !present
+      ? 'missing from rerun'
+      : timedOut.take(identity)
+        ? 'timed out again at base'
+        : reproduced.take(identity)
+          ? 'reproduced'
+          : 'not reproduced';
+    return { finding, verdict };
+  });
 }
 export function typescriptFull(changed) {
   return changed.some((file) =>
