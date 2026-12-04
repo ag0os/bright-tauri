@@ -5,10 +5,11 @@
  */
 
 import { X } from '@phosphor-icons/react';
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useState } from 'react';
 import { useContainersStore } from '@/features/containers/stores/useContainersStore';
 import { useStoriesStore } from '@/features/stories/stores/useStoriesStore';
 import { useUniverseStore } from '@/features/universe/stores/useUniverseStore';
+import { STORY_TYPE_OPTIONS } from '@/shared/config/filter-options';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
 import type { StoryType } from '@/types';
 import '@/design-system/tokens/colors/ink-and-paper.css';
@@ -22,18 +23,6 @@ interface CreateStoryModalProps {
   onClose: () => void;
   containerId?: string; // If provided, story will be created in this container
 }
-
-// Content-only story types (no container types like 'novel', 'series')
-const storyTypeOptions: { value: StoryType; label: string }[] = [
-  { value: 'chapter', label: 'Chapter' },
-  { value: 'scene', label: 'Scene' },
-  { value: 'short-story', label: 'Short Story' },
-  { value: 'episode', label: 'Episode' },
-  { value: 'poem', label: 'Poem' },
-  { value: 'outline', label: 'Outline' },
-  { value: 'treatment', label: 'Treatment' },
-  { value: 'screenplay', label: 'Screenplay' },
-];
 
 export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps) {
   const navigate = useNavigationStore((state) => state.navigate);
@@ -60,10 +49,18 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
     }
   }, [currentUniverse, containers.length]);
 
-  // Show all containers - backend will validate when creating story
-  // A container can hold stories if it doesn't have child containers
-  // Backend has leaf protection to prevent adding stories to containers with children
-  const availableContainers = containers;
+  // Only leaf containers of this universe can hold a story; the backend rejects
+  // a story in a container that has child containers. The store may still hold
+  // another universe's list, since it reloads only when empty.
+  const availableContainers = useMemo(
+    () =>
+      containers.filter(
+        (container) =>
+          container.universeId === currentUniverse?.id &&
+          !containers.some((other) => other.parentContainerId === container.id),
+      ),
+    [containers, currentUniverse],
+  );
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -287,7 +284,7 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
                     color: 'var(--fg1)',
                   }}
                 >
-                  {storyTypeOptions.map((option) => (
+                  {STORY_TYPE_OPTIONS.map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
                     </option>

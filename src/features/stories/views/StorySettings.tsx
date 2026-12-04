@@ -8,6 +8,7 @@
 import { ArrowLeft } from '@phosphor-icons/react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { useStoriesStore } from '@/features/stories/stores/useStoriesStore';
+import { STORY_TYPE_OPTIONS } from '@/shared/config/filter-options';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
 import { useToastStore } from '@/shared/stores/useToastStore';
 import type { StoryDetail, StoryType } from '@/types';
@@ -186,17 +187,11 @@ export function StorySettings() {
                   }
                   disabled={isSubmitting}
                 >
-                  <option value="novel">Novel</option>
-                  <option value="series">Series</option>
-                  <option value="screenplay">Screenplay</option>
-                  <option value="short-story">Short Story</option>
-                  <option value="poem">Poem</option>
-                  <option value="chapter">Chapter</option>
-                  <option value="scene">Scene</option>
-                  <option value="episode">Episode</option>
-                  <option value="outline">Outline</option>
-                  <option value="treatment">Treatment</option>
-                  <option value="collection">Collection</option>
+                  {STORY_TYPE_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>

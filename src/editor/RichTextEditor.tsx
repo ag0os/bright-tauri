@@ -10,6 +10,7 @@ import { ListItemNode, ListNode } from '@lexical/list';
 import { LexicalComposer } from '@lexical/react/LexicalComposer';
 import { ContentEditable } from '@lexical/react/LexicalContentEditable';
 import { HistoryPlugin } from '@lexical/react/LexicalHistoryPlugin';
+import { ListPlugin } from '@lexical/react/LexicalListPlugin';
 import { RichTextPlugin } from '@lexical/react/LexicalRichTextPlugin';
 import { HeadingNode, QuoteNode } from '@lexical/rich-text';
 import type { EditorState } from 'lexical';
@@ -97,6 +98,7 @@ export function RichTextEditor({
             />
           </div>
           <HistoryPlugin />
+          <ListPlugin />
           <ContentChangePlugin onChange={handleChange} />
         </div>
       </LexicalComposer>
