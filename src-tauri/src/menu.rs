@@ -29,24 +29,35 @@ pub fn menu_action<W>(menu_id: &str, main_window: Option<W>) -> MenuAction<W> {
     }
 }
 
+/// Whether a predefined item's label is the app menu's Quit.
+pub fn is_quit_label(label: &str) -> bool {
+    label.contains("Quit")
+}
+
 /// Tauri's default menu, with the app submenu's predefined Quit (its last item)
-/// replaced by the custom Quit item. Everything else stays as Tauri builds it.
+/// replaced by the custom Quit item. Everything else stays as Tauri builds it. If the
+/// last item is not the predefined Quit (a Tauri change), the default menu is kept
+/// unchanged: Cmd+Q then quits without saving first, rather than leaving a broken menu.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let menu = Menu::default(app)?;
     if let Some(MenuItemKind::Submenu(app_submenu)) = menu.items()?.into_iter().next() {
-        if let Some(predefined_quit) = app_submenu.items()?.pop() {
-            app_submenu.remove(&predefined_quit)?;
+        if let Some(MenuItemKind::Predefined(last)) = app_submenu.items()?.pop() {
+            if is_quit_label(&last.text()?) {
+                app_submenu.remove(&last)?;
+                let quit = MenuItem::with_id(
+                    app,
+                    QUIT_MENU_ID,
+                    format!("Quit {}", app.package_info().name),
+                    true,
+                    Some("CmdOrCtrl+Q"),
+                )?;
+                app_submenu.append(&quit)?;
+                return Ok(menu);
+            }
         }
-        let quit = MenuItem::with_id(
-            app,
-            QUIT_MENU_ID,
-            format!("Quit {}", app.package_info().name),
-            true,
-            Some("CmdOrCtrl+Q"),
-        )?;
-        app_submenu.append(&quit)?;
     }
+    eprintln!("Bright: the default app menu has no Quit where expected; keeping it unchanged, so Cmd+Q quits without saving first");
     Ok(menu)
 }
 
@@ -65,6 +76,20 @@ mod tests {
     #[test]
     fn quit_exits_when_no_main_window_is_open() {
         assert_eq!(menu_action::<&str>(QUIT_MENU_ID, None), MenuAction::Exit);
+    }
+
+    #[test]
+    fn the_predefined_quit_is_recognised_by_its_label() {
+        // muda labels it "Quit <app name>" on macOS; its stored default is "&Quit"
+        assert!(is_quit_label("Quit bright-tauri"));
+        assert!(is_quit_label("&Quit"));
+    }
+
+    #[test]
+    fn other_app_menu_items_are_not_taken_for_quit() {
+        assert!(!is_quit_label("Hide Others"));
+        assert!(!is_quit_label("About bright-tauri"));
+        assert!(!is_quit_label(""));
     }
 
     #[test]
