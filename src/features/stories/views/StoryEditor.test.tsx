@@ -26,6 +26,14 @@ vi.mock('@/features/stories/stores/useStoriesStore');
 vi.mock('@/shared/stores/useToastStore');
 vi.mock('@/features/settings/stores/useSettingsStore');
 
+// The editor listens for window close requests; jsdom has no Tauri window.
+vi.mock('@tauri-apps/api/window', () => ({
+  getCurrentWindow: () => ({
+    onCloseRequested: async () => () => {},
+    destroy: async () => {},
+  }),
+}));
+
 let richTextEditorMountCount = 0;
 let richTextEditorUnmountCount = 0;
 

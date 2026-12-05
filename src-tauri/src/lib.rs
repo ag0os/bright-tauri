@@ -1,5 +1,6 @@
 mod commands;
 mod db;
+mod menu;
 mod models;
 mod repositories;
 mod services;
@@ -8,8 +9,24 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // macOS Quit must close the window through its close request (menu.rs).
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(menu::app_menu);
+    builder
         .plugin(tauri_plugin_opener::init())
+        .on_menu_event(|app, event| {
+            match menu::menu_action(event.id().as_ref(), app.get_webview_window("main")) {
+                menu::MenuAction::CloseWindow(window) => {
+                    // If the close cannot start, quit anyway rather than ignore Quit.
+                    if window.close().is_err() {
+                        app.exit(0);
+                    }
+                }
+                menu::MenuAction::Exit => app.exit(0),
+                menu::MenuAction::Ignore => {}
+            }
+        })
         .setup(|app| {
             // Get app data directory
             let app_data_dir = app
