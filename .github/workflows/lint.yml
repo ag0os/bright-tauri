@@ -116,6 +116,9 @@ jobs:
         with:
           toolchain: 1.99.0
 
+      # No restore-keys: a dependency or profile change starts a fresh cache rather
+      # than growing the old one. The bundle is never cached, so the check below
+      # sees only this run's package.
       - name: Cache Cargo release build
         uses: actions/cache@v4
         with:
@@ -124,13 +127,17 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             src-tauri/target/release/
-          key: ${{ runner.os }}-cargo-release-1.99.0-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-release-1.99.0-
+            !src-tauri/target/release/bundle/
+          key: ${{ runner.os }}-cargo-release-1.99.0-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}
 
       - name: Install dependencies
         run: npm ci
 
       # Name the bundle: "targets": "all" would also build an AppImage on Linux.
       - name: Build the app
-        run: npm run tauri build -- --bundles deb
+        run: npm run tauri build -- --bundles deb -- --locked
+
+      - name: Check the package was produced
+        run: |
+          ls -l src-tauri/target/release/bundle/deb/*.deb
+          test -n "$(find src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' -size +0c)"

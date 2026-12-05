@@ -71,9 +71,9 @@ Proof: Gate regression tests CHECKS-006 in `scripts/check-floor.tests.mjs`. A ne
 
 ### CHECKS-007 CI proves the native app still builds
 
-Every pull request and every push to `main` runs `npm run tauri build -- --bundles deb` on `ubuntu-latest`, in the `build` job of `.github/workflows/lint.yml`, beside the `lint` job; a failing frontend build, release Rust build or Linux packaging fails that job.
+Every pull request and every push to `main` runs `npm run tauri build -- --bundles deb -- --locked` on `ubuntu-latest`, in the `build` job of `.github/workflows/lint.yml`, beside the `lint` job, and then checks that a non-empty `.deb` was produced; a failing frontend build, release Rust build or Linux packaging, or a missing package, fails that job. The bundle directory is never cached.
 
 Reason: `npm run ci` runs debug tests and type checks but never a release build or a bundle, so a change could pass every gate and still not produce an app. Owner ruling, 2026-11-11: "`npm run tauri build` succeeding as a check" (M1, Q7 c: a separate parallel job, `--bundles deb`).
 Kind: functional
-Proof: Recorded PR evidence: the `build` job's run on the pull request that added it, and a local red and green of the same build command against a broken and an intact tree (macOS, `--bundles app`, recorded in that pull request).
+Proof: Recorded PR evidence on the pull request that added it: the `build` job's green run on `ubuntu-latest`. Supporting only: a local macOS run of the same build with `--bundles app`, green on the intact tree and red with a `compile_error!` probe in `src-tauri/src/lib.rs` (a Rust release-build failure; the Linux bundle and the package check are proven only by the CI run).
 

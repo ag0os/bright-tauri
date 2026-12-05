@@ -17,9 +17,9 @@ silently. No tracked path trips the guard today; rename the file or extend the
 owned configuration and the guard together.
 
 CI also runs a release build of the app in its own `build` job
-(`.github/workflows/lint.yml`): `npm run tauri build -- --bundles deb` on
-`ubuntu-latest`, in parallel with the `lint` job and with its own cache
-(CHECKS-007). It is not part of `npm run ci`. To run the same check locally on
+(`.github/workflows/lint.yml`): `npm run tauri build -- --bundles deb -- --locked`
+on `ubuntu-latest`, then checks that a `.deb` was produced, in parallel with the
+`lint` job and with its own cache (CHECKS-007). It is not part of `npm run ci`. To run the same check locally on
 macOS, use `npm run tauri build -- --bundles app` (or set `CI=true`): the DMG
 step drives Finder by AppleScript and times out without Automation permission.
 
