@@ -17,7 +17,7 @@ Coverage: unknown
 
 ### EDITOR-001 Closing the window saves the latest text first
 
-When the window is asked to close while the editor holds content newer than the last save, the latest content is written with `update_snapshot_content`, and the write has finished before the window is destroyed. With nothing newer than the last save, the window closes without writing.
+When the window is asked to close while the editor holds content newer than the last save, the latest content is written with `update_snapshot_content`, and the write has finished before the window is destroyed. If a save is already running, the close waits for it and then writes whatever is newer; saves never overlap, so an older save never lands after a newer one. With nothing newer than the last save, the window closes without writing; the content just loaded counts as saved, so opening a story and closing it writes nothing.
 
 Reason: Closing the window does not unmount the editor, so neither the debounced autosave nor the on-leave snapshot runs; without this, everything typed since the last autosave is lost on close.
 Kind: functional
@@ -25,7 +25,7 @@ Proof: Tests named EDITOR-001 in `src/test/contract/story-editor.test.tsx`.
 
 ### EDITOR-002 A failed final save never leaves the window unable to close
 
-If the save on a close request fails, the window stays open once and the writer sees the save error. The next close request closes the window without saving again, unless a later save has succeeded in the meantime, in which case closing saves first again as in EDITOR-001. Whatever happens, the close handler either destroys the window or leaves it open for exactly this one failed save.
+If the save on a close request fails, the window stays open once and the writer sees the save error. The next close request closes the window without saving again, unless a later save has succeeded in the meantime or another story has been opened, in which case closing saves first again as in EDITOR-001. A close request that arrives while the save on close is still running closes the window at once, so a slow or hung save never keeps it open; one close sequence runs at most one save and shows at most one error.
 
 Reason: A close handler that waits on a save can trap the window open if the save fails or throws; the writer must be told the text is unsaved, and must still be able to leave.
 Kind: functional

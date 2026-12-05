@@ -15,11 +15,15 @@ import { StoryEditor } from './StoryEditor';
 const appWindow = vi.hoisted(() => ({
   stopListening: vi.fn(),
   closeHandler: undefined as ((event: CloseRequestedEvent) => Promise<void>) | undefined,
+  registrations: 0,
+  registrationError: undefined as Error | undefined,
 }));
 
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({
     onCloseRequested: async (handler: (event: CloseRequestedEvent) => Promise<void>) => {
+      appWindow.registrations += 1;
+      if (appWindow.registrationError) throw appWindow.registrationError;
       appWindow.closeHandler = handler;
       return appWindow.stopListening;
     },
@@ -73,6 +77,8 @@ describe('StoryEditor saving', () => {
     edits = 0;
     appWindow.stopListening.mockReset();
     appWindow.closeHandler = undefined;
+    appWindow.registrations = 0;
+    appWindow.registrationError = undefined;
     toast.state = { error: vi.fn() };
     useNavigationStore.setState({ currentRoute: { screen: 'story-editor', storyId: story.id } });
     mockTauriInvoke('get_story', story);
@@ -85,16 +91,97 @@ describe('StoryEditor saving', () => {
   });
 
   it('saves 5 seconds after the last change', async () => {
+    // Fake time only, so the margin does not depend on how fast the machine runs
+    vi.useFakeTimers();
+    renderWithProviders(<StoryEditor />);
+    await wait(0);
+    expect(screen.getByRole('button', { name: 'Type' })).toBeInTheDocument();
+
+    await type();
+    await wait(4999);
+    expect(saveCalls()).toHaveLength(0);
+
+    await wait(1);
+    expect(saveCalls()).toHaveLength(1);
+  });
+
+  it('does not save a story that was only opened', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     renderWithProviders(<StoryEditor />);
     await screen.findByRole('button', { name: 'Type' });
 
-    await type();
-    await wait(4900);
-    expect(saveCalls()).toHaveLength(0);
+    await wait(30000);
 
-    await wait(100);
+    expect(saveCalls()).toHaveLength(0);
+  });
+
+  it('never writes the story when it fails to load', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockTauriInvoke('get_story', () => {
+      throw new Error('database is locked');
+    });
+    renderWithProviders(<StoryEditor />);
+    await screen.findByText('Story not found');
+
+    await wait(30000);
+    const handler = appWindow.closeHandler;
+    if (!handler) throw new Error('No close handler is registered');
+    await act(async () => {
+      await handler({ preventDefault: () => {} } as unknown as CloseRequestedEvent);
+    });
+
+    expect(saveCalls()).toHaveLength(0);
+  });
+
+  it('takes a newly opened story as saved after switching stories', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    renderWithProviders(<StoryEditor />);
+    await screen.findByRole('button', { name: 'Type' });
+    await type();
+    await wait(5000);
     expect(saveCalls()).toHaveLength(1);
+
+    await act(async () => {
+      useNavigationStore.setState({ currentRoute: { screen: 'story-editor', storyId: 'story-2' } });
+    });
+    await waitFor(() =>
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === 'get_story')).toHaveLength(2),
+    );
+    await screen.findByRole('button', { name: 'Type' });
+    await wait(30000);
+
+    expect(saveCalls()).toHaveLength(1);
+  });
+
+  it('registers the close listener once while the toast action changes', async () => {
+    renderWithProviders(<StoryEditor />);
+    await screen.findByRole('button', { name: 'Type' });
+
+    toast.state = { error: vi.fn() };
+    await type();
+    await waitFor(() =>
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === 'get_story')).toHaveLength(2),
+    );
+    await screen.findByRole('button', { name: 'Type' });
+
+    expect(appWindow.registrations).toBe(1);
+  });
+
+  it('logs, rather than leaving unhandled, a close listener that fails to register', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    appWindow.registrationError = new Error('not allowed');
+    const { unmount } = renderWithProviders(<StoryEditor />);
+    await screen.findByRole('button', { name: 'Type' });
+
+    unmount();
+
+    await waitFor(() =>
+      expect(consoleError).toHaveBeenCalledWith(
+        'Could not listen for window close:',
+        appWindow.registrationError,
+      ),
+    );
+    consoleError.mockRestore();
   });
 
   it('saves within 30 seconds while changes keep coming', async () => {

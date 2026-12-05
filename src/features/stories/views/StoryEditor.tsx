@@ -60,6 +60,37 @@ export function StoryEditor() {
   // Extract story ID from route
   const storyId = currentRoute.screen === 'story-editor' ? currentRoute.storyId : null;
 
+  // How the next close request behaves (docs/contracts/story-editor.md, EDITOR-001 and
+  // EDITOR-002): 'save' saves first; 'saving' means a save on close is running;
+  // 'leave' closes without saving (after a failed save on close, or a second close).
+  const closeModeRef = useRef<'save' | 'saving' | 'leave'>('save');
+
+  // Memoized save callback - saves to snapshot via DBV system
+  // Backend resolves the active snapshot internally from storyId
+  const handleSaveContent = useCallback(
+    async (newContent: string) => {
+      if (!storyId) return;
+      const wordCountValue = countLexicalWords(newContent);
+      await updateSnapshotContent(storyId, newContent, wordCountValue);
+      // A save that succeeds after a failed save on close lets the next close save again
+      if (closeModeRef.current === 'leave') {
+        closeModeRef.current = 'save';
+      }
+    },
+    [storyId],
+  );
+
+  // Auto-save content changes to database via DBV system: 5s after the last change,
+  // and at least every 30s while typing nonstop. Updates the current snapshot in place.
+  // Only a loaded story is saved, so a failed load never writes.
+  const { saveState, flush, markSaved } = useAutoSave({
+    content,
+    onSave: handleSaveContent,
+    delay: 5000,
+    maxWait: 30000,
+    enabled: !isLoadingStory && !!story,
+  });
+
   // Load story on mount - content comes from activeSnapshot (DBV system)
   useEffect(() => {
     if (!storyId) return;
@@ -71,9 +102,13 @@ export function StoryEditor() {
         setStory(loadedStory);
         // Load content from active snapshot (DBV) - guaranteed present in StoryDetail
         const snapshotContent = loadedStory.activeSnapshot.content || '';
+        // The loaded content is what is saved: opening a story writes nothing
+        markSaved(snapshotContent);
         setContent(snapshotContent);
         setTitle(loadedStory.title);
       } catch (error) {
+        // No story is loaded, so nothing is saved under this id
+        setStory(null);
         const message = error instanceof Error ? error.message : 'Failed to load story';
         showError(message);
       } finally {
@@ -82,72 +117,55 @@ export function StoryEditor() {
     };
 
     loadStoryData();
-  }, [storyId, getStory, showError]);
+  }, [storyId, getStory, showError, markSaved]);
+
+  // Closing the window does not unmount the editor, so save before it is destroyed.
+  const flushRef = useRef(flush);
+  flushRef.current = flush;
+  const showErrorRef = useRef(showError);
+  showErrorRef.current = showError;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: storyId resets the close mode, so a newly opened story saves on close again
+  useEffect(() => {
+    closeModeRef.current = 'save';
+    const appWindow = getCurrentWindow();
+    const listening = appWindow
+      .onCloseRequested(async (event) => {
+        // We destroy the window ourselves
+        event.preventDefault();
+        if (closeModeRef.current !== 'save') {
+          // A save on close failed or is still running: leave without waiting for it
+          closeModeRef.current = 'leave';
+          await appWindow.destroy();
+          return;
+        }
+        closeModeRef.current = 'saving';
+        const saved = await flushRef.current();
+        // A second close request has already closed the window
+        if (closeModeRef.current !== 'saving') return;
+        if (saved) {
+          await appWindow.destroy();
+          return;
+        }
+        closeModeRef.current = 'leave';
+        showErrorRef.current(CLOSE_SAVE_FAILED_MESSAGE);
+      })
+      .catch((error) => {
+        // Without a listener the window closes natively, without saving first
+        console.error('Could not listen for window close:', error);
+        return null;
+      });
+
+    return () => {
+      void listening.then((stopListening) => stopListening?.());
+    };
+  }, [storyId]);
 
   useEffect(() => {
     if (isEditingTitle) {
       titleInputRef.current?.focus();
     }
   }, [isEditingTitle]);
-
-  // Memoized save callback - saves to snapshot via DBV system
-  // Backend resolves the active snapshot internally from storyId
-  const handleSaveContent = useCallback(
-    async (newContent: string) => {
-      if (!storyId) return;
-      const wordCountValue = countLexicalWords(newContent);
-      await updateSnapshotContent(storyId, newContent, wordCountValue);
-    },
-    [storyId],
-  );
-
-  // Auto-save content changes to database via DBV system: 5s after the last change,
-  // and at least every 30s while typing nonstop. Updates the current snapshot in place.
-  const { saveState, flush } = useAutoSave({
-    content,
-    onSave: handleSaveContent,
-    delay: 5000,
-    maxWait: 30000,
-    enabled: !isLoadingStory && !!storyId,
-  });
-
-  // Closing the window does not unmount the editor, so save before it is destroyed
-  // (docs/contracts/story-editor.md, EDITOR-001 and EDITOR-002).
-  const flushRef = useRef(flush);
-  flushRef.current = flush;
-  // Set when a save on close failed: the next close leaves without saving.
-  const closeWithoutSavingRef = useRef(false);
-
-  useEffect(() => {
-    if (saveState === 'saved') {
-      closeWithoutSavingRef.current = false;
-    }
-  }, [saveState]);
-
-  useEffect(() => {
-    const appWindow = getCurrentWindow();
-    const unlisten = appWindow.onCloseRequested(async (event) => {
-      // We destroy the window ourselves, so a throw cannot skip it.
-      event.preventDefault();
-      let saved = true;
-      try {
-        if (!closeWithoutSavingRef.current) {
-          saved = await flushRef.current();
-        }
-      } finally {
-        if (saved) {
-          await appWindow.destroy();
-        } else {
-          closeWithoutSavingRef.current = true;
-          showError(CLOSE_SAVE_FAILED_MESSAGE);
-        }
-      }
-    });
-
-    return () => {
-      void unlisten.then((stopListening) => stopListening());
-    };
-  }, [showError]);
 
   // Calculate word count by extracting text from Lexical editor state
   const wordCount = useMemo(() => countLexicalWords(content), [content]);

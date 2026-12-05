@@ -50,6 +50,18 @@ const story = createMockStoryDetail({
   },
 });
 
+function deferredSaves() {
+  const saves: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  mockTauriInvoke(
+    'update_snapshot_content',
+    () =>
+      new Promise<void>((resolve, reject) => {
+        saves.push({ resolve, reject });
+      }),
+  );
+  return saves;
+}
+
 function saveCalls() {
   return vi.mocked(invoke).mock.calls.filter(([command]) => command === 'update_snapshot_content');
 }
@@ -196,5 +208,96 @@ describe('StoryEditor Contract', () => {
       expect.objectContaining({ content: draft('The storm came') }),
     );
     expect(appWindow.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('EDITOR-001 opening a story and closing it without edits writes nothing', async () => {
+    await openEditor();
+
+    await requestClose();
+
+    expect(saveCalls()).toHaveLength(0);
+    expect(appWindow.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('EDITOR-001 a close during an autosave waits for it, then writes the newer text before the window is destroyed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const saves = deferredSaves();
+    await openEditor();
+    await write('Write first draft');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(saveCalls()).toHaveLength(1);
+
+    await write('Write second draft');
+    const { closing } = startClose();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(saveCalls()).toHaveLength(1);
+
+    await act(async () => {
+      saves[0].resolve();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(saveCalls()).toHaveLength(2);
+    expect(saveCalls()[1][1]).toEqual(
+      expect.objectContaining({ content: draft('The storm came at dusk') }),
+    );
+    expect(appWindow.destroy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      saves[1].resolve();
+      await closing;
+    });
+    expect(appWindow.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('EDITOR-002 a close request while the save on close is still running closes at once', async () => {
+    const saves = deferredSaves();
+    await openEditor();
+    await write('Write first draft');
+
+    const first = startClose();
+    await vi.waitFor(() => expect(saveCalls()).toHaveLength(1));
+
+    await requestClose();
+
+    expect(appWindow.destroy).toHaveBeenCalledTimes(1);
+    expect(saveCalls()).toHaveLength(1);
+
+    await act(async () => {
+      saves[0].reject(new Error('disk full'));
+      await first.closing;
+    });
+
+    expect(appWindow.destroy).toHaveBeenCalledTimes(1);
+    expect(saveCalls()).toHaveLength(1);
+    expect(useToastStore.getState().toasts).toEqual([]);
+  });
+
+  it('EDITOR-002 after switching to another story, closing saves first again', async () => {
+    mockTauriInvoke('update_snapshot_content', () => {
+      throw new Error('disk full');
+    });
+    await openEditor();
+    await write('Write first draft');
+    await requestClose();
+    expect(appWindow.destroy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      useNavigationStore.setState({ currentRoute: { screen: 'story-editor', storyId: 'story-2' } });
+    });
+    await vi.waitFor(() =>
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === 'get_story')).toHaveLength(2),
+    );
+    await screen.findByRole('button', { name: 'Write second draft' });
+    await write('Write second draft');
+
+    await requestClose();
+
+    expect(saveCalls()).toHaveLength(2);
+    expect(saveCalls()[1][1]).toEqual(expect.objectContaining({ storyId: 'story-2' }));
+    expect(appWindow.destroy).not.toHaveBeenCalled();
   });
 });
