@@ -668,4 +668,251 @@ describe('useAutoSave', () => {
       expect(onSave).not.toHaveBeenCalled();
     });
   });
+
+  describe('Saved Baseline', () => {
+    it('markSaved takes the given content as saved, so it is not saved again', async () => {
+      const onSave = vi.fn().mockResolvedValue(undefined);
+
+      const { result, rerender } = renderHook(
+        ({ content }) => useAutoSave({ content, onSave, delay: 1000 }),
+        { initialProps: { content: '' } },
+      );
+
+      act(() => {
+        result.current.markSaved('Loaded');
+      });
+      rerender({ content: 'Loaded' });
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(onSave).not.toHaveBeenCalled();
+
+      let saved: boolean | undefined;
+      await act(async () => {
+        saved = await result.current.flush();
+      });
+      expect(saved).toBe(true);
+      expect(onSave).not.toHaveBeenCalled();
+    });
+
+    it('markSaved drops a pending save', async () => {
+      const onSave = vi.fn().mockResolvedValue(undefined);
+
+      const { result, rerender } = renderHook(
+        ({ content }) => useAutoSave({ content, onSave, delay: 1000 }),
+        { initialProps: { content: 'Initial' } },
+      );
+
+      rerender({ content: 'Edited' });
+      act(() => {
+        result.current.markSaved('Loaded');
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+
+      expect(onSave).not.toHaveBeenCalled();
+    });
+
+    it('re-enabling with content that is already saved does not save it again', async () => {
+      const onSave = vi.fn().mockResolvedValue(undefined);
+
+      const { result, rerender } = renderHook(
+        ({ content, enabled }) => useAutoSave({ content, onSave, delay: 1000, enabled }),
+        { initialProps: { content: 'Initial', enabled: true } },
+      );
+
+      rerender({ content: 'Saved', enabled: true });
+      await act(async () => {
+        await result.current.flush();
+      });
+      expect(onSave).toHaveBeenCalledTimes(1);
+
+      rerender({ content: 'Saved', enabled: false });
+      rerender({ content: 'Saved', enabled: true });
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+
+      expect(onSave).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('Serialized Saves', () => {
+    function deferredSaves() {
+      const pending: Array<{ content: string; resolve: () => void; reject: (e: Error) => void }> =
+        [];
+      const onSave = vi.fn(
+        (content: string) =>
+          new Promise<void>((resolve, reject) => {
+            pending.push({ content, resolve, reject });
+          }),
+      );
+      return { onSave, pending };
+    }
+
+    it('flush waits for the save in flight, then saves the newer content', async () => {
+      const { onSave, pending } = deferredSaves();
+
+      const { result, rerender } = renderHook(
+        ({ content }) => useAutoSave({ content, onSave, delay: 1000 }),
+        { initialProps: { content: 'Initial' } },
+      );
+
+      rerender({ content: 'Draft 1' });
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(pending.map((save) => save.content)).toEqual(['Draft 1']);
+
+      rerender({ content: 'Draft 2' });
+      let flushed: boolean | undefined;
+      let flushing: Promise<boolean> | undefined;
+      await act(async () => {
+        flushing = result.current.flush();
+      });
+      expect(pending).toHaveLength(1);
+
+      await act(async () => {
+        pending[0].resolve();
+      });
+      expect(pending.map((save) => save.content)).toEqual(['Draft 1', 'Draft 2']);
+      expect(flushed).toBeUndefined();
+
+      await act(async () => {
+        pending[1].resolve();
+        flushed = await flushing;
+      });
+      expect(flushed).toBe(true);
+      expect(onSave).toHaveBeenCalledTimes(2);
+    });
+
+    it('flush during a save of the same content waits for it and does not save again', async () => {
+      const { onSave, pending } = deferredSaves();
+
+      const { result, rerender } = renderHook(
+        ({ content }) => useAutoSave({ content, onSave, delay: 1000 }),
+        { initialProps: { content: 'Initial' } },
+      );
+
+      rerender({ content: 'Draft 1' });
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+
+      let flushed: boolean | undefined;
+      let flushing: Promise<boolean> | undefined;
+      await act(async () => {
+        flushing = result.current.flush();
+      });
+      await act(async () => {
+        pending[0].resolve();
+        flushed = await flushing;
+      });
+
+      expect(flushed).toBe(true);
+      expect(onSave).toHaveBeenCalledTimes(1);
+    });
+
+    it('a debounced save that comes due while another runs waits its turn', async () => {
+      const { onSave, pending } = deferredSaves();
+
+      const { rerender } = renderHook(
+        ({ content }) => useAutoSave({ content, onSave, delay: 1000 }),
+        { initialProps: { content: 'Initial' } },
+      );
+
+      rerender({ content: 'Draft 1' });
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+      rerender({ content: 'Draft 2' });
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(pending).toHaveLength(1);
+
+      await act(async () => {
+        pending[0].resolve();
+      });
+
+      expect(pending.map((save) => save.content)).toEqual(['Draft 1', 'Draft 2']);
+    });
+  });
+
+  describe('Disabling', () => {
+    it('disabling cancels the pending save, so re-enabling starts a fresh maxWait', async () => {
+      const onSave = vi.fn().mockResolvedValue(undefined);
+
+      const { rerender } = renderHook(
+        ({ content, enabled }) =>
+          useAutoSave({ content, onSave, delay: 1000, maxWait: 3000, enabled }),
+        { initialProps: { content: 'Initial', enabled: true } },
+      );
+
+      // t = 0: a change starts the maxWait clock
+      rerender({ content: 'A', enabled: true });
+      await act(async () => {
+        vi.advanceTimersByTime(500);
+      });
+      // t = 500: disabled
+      rerender({ content: 'A', enabled: false });
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+      // t = 800 to 3100: enabled again, changes every 500 ms
+      for (const content of ['B', 'C', 'D', 'E', 'F']) {
+        rerender({ content, enabled: true });
+        await act(async () => {
+          vi.advanceTimersByTime(500);
+        });
+      }
+
+      // The clock that started at 0 would have saved at 3000; the fresh one saves at 3800.
+      expect(onSave).not.toHaveBeenCalled();
+
+      await act(async () => {
+        vi.advanceTimersByTime(800);
+      });
+      expect(onSave).toHaveBeenCalledTimes(1);
+      expect(onSave).toHaveBeenCalledWith('F');
+    });
+  });
+
+  describe('Saved Indicator', () => {
+    it("an earlier save's saved timer does not clear a later error", async () => {
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const onSave = vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('disk full'));
+
+      const { result, rerender } = renderHook(
+        ({ content }) => useAutoSave({ content, onSave, delay: 1000 }),
+        { initialProps: { content: 'Initial' } },
+      );
+
+      rerender({ content: 'A' });
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(result.current.saveState).toBe('saved');
+
+      await act(async () => {
+        vi.advanceTimersByTime(500);
+      });
+      rerender({ content: 'B' });
+      await act(async () => {
+        await result.current.flush();
+      });
+      expect(result.current.saveState).toBe('error');
+
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(result.current.saveState).toBe('error');
+
+      consoleSpy.mockRestore();
+    });
+  });
 });
