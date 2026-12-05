@@ -77,3 +77,68 @@ jobs:
           path: reports/checks/
           if-no-files-found: warn
           retention-days: 30
+
+  # The native app still builds and packages (docs/contracts/checks.md, CHECKS-007).
+  # Its own job and cache, so the release build adds no time to the lint job.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        timeout-minutes: 10
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -o Acquire::Retries=3
+          sudo -E apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
+            build-essential \
+            file \
+            libayatana-appindicator3-dev \
+            libgtk-3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libwebkit2gtk-4.1-dev \
+            libxdo-dev \
+            pkg-config
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+
+      # No restore-keys: a dependency or profile change starts a fresh cache rather
+      # than growing the old one.
+      - name: Cache Cargo release build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            src-tauri/target/release/
+          key: ${{ runner.os }}-cargo-release-1.99.0-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Name the bundle: "targets": "all" would also build an AppImage on Linux.
+      # Clear any cached bundle, so the check below sees only this run's package.
+      - name: Build the app
+        run: |
+          rm -rf src-tauri/target/release/bundle
+          npm run tauri build -- --bundles deb -- --locked
+
+      - name: Check the package was produced
+        run: |
+          ls -l src-tauri/target/release/bundle/deb/*.deb
+          test -n "$(find src-tauri/target/release/bundle/deb -maxdepth 1 -type f -name '*.deb' -size +0c)"

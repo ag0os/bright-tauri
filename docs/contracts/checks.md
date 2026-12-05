@@ -68,3 +68,12 @@ Proof: Gate regression test CHECKS-005 observes the options `rustRun` passes to 
 Reason: a static mutant can end `Timeout` at the base under load, which counts as detected, and `Survived` at the tip on identical code, so the floor reported existing survivors as new (three runs of one PR gave 10, 17 and 1 such findings, each a different set). Owner ruling B5, 2026-12-02.
 Kind: functional
 Proof: Gate regression tests CHECKS-006 in `scripts/check-floor.tests.mjs`. A new finding whose base mutant ended `Timeout` is rerun once at base and tip, mutating only its file with the same configuration; it passes when the rerun base no longer detects it, fails when it reproduces (any bad outcome at the rerun tip against a detected rerun base), and fails closed when the rerun errors, times out again at base or lacks the mutant. Any other new finding fails without a rerun. Recorded live rerun on PR A's retained reports in b5-report.md for add-checks.
+
+### CHECKS-007 CI proves the native app still builds
+
+Every pull request and every push to `main` runs `npm run tauri build -- --bundles deb -- --locked` on `ubuntu-latest`, in the `build` job of `.github/workflows/lint.yml`, beside the `lint` job, and then checks that a non-empty `.deb` was produced; a failing frontend build, release Rust build or Linux packaging, or a missing package, fails that job. The bundle directory is cleared before each build, so a cached package cannot pass the check.
+
+Reason: `npm run ci` runs debug tests and type checks but never a release build or a bundle, so a change could pass every gate and still not produce an app. Owner ruling, 2026-11-11: "`npm run tauri build` succeeding as a check" (M1, Q7 c: a separate parallel job, `--bundles deb`).
+Kind: functional
+Proof: Recorded PR evidence on the pull request that added it: the `build` job's green run on `ubuntu-latest`. Supporting only: a local macOS run of the same build with `--bundles app`, green on the intact tree and red with a `compile_error!` probe in `src-tauri/src/lib.rs` (a Rust release-build failure; the Linux bundle and the package check are proven only by the CI run).
+
