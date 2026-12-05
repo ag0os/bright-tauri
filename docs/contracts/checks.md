@@ -71,7 +71,7 @@ Proof: Gate regression tests CHECKS-006 in `scripts/check-floor.tests.mjs`. A ne
 
 ### CHECKS-007 CI proves the native app still builds
 
-Every pull request and every push to `main` runs `npm run tauri build -- --bundles deb -- --locked` on `ubuntu-latest`, in the `build` job of `.github/workflows/lint.yml`, beside the `lint` job, and then checks that a non-empty `.deb` was produced; a failing frontend build, release Rust build or Linux packaging, or a missing package, fails that job. The bundle directory is never cached.
+Every pull request and every push to `main` runs `npm run tauri build -- --bundles deb -- --locked` on `ubuntu-latest`, in the `build` job of `.github/workflows/lint.yml`, beside the `lint` job, and then checks that a non-empty `.deb` was produced; a failing frontend build, release Rust build or Linux packaging, or a missing package, fails that job. The bundle directory is cleared before each build, so a cached package cannot pass the check.
 
 Reason: `npm run ci` runs debug tests and type checks but never a release build or a bundle, so a change could pass every gate and still not produce an app. Owner ruling, 2026-11-11: "`npm run tauri build` succeeding as a check" (M1, Q7 c: a separate parallel job, `--bundles deb`).
 Kind: functional
