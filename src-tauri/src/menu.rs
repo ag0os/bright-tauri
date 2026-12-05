@@ -29,9 +29,10 @@ pub fn menu_action<W>(menu_id: &str, main_window: Option<W>) -> MenuAction<W> {
     }
 }
 
-/// Whether a predefined item's label is the app menu's Quit.
+/// Whether a predefined item's label is the app menu's Quit: on macOS muda labels it
+/// "Quit <app name>", trimmed, so "Quit" alone when the name is empty.
 pub fn is_quit_label(label: &str) -> bool {
-    label.contains("Quit")
+    label == "Quit" || label.starts_with("Quit ")
 }
 
 /// Tauri's default menu, with the app submenu's predefined Quit (its last item)
@@ -80,9 +81,9 @@ mod tests {
 
     #[test]
     fn the_predefined_quit_is_recognised_by_its_label() {
-        // muda labels it "Quit <app name>" on macOS; its stored default is "&Quit"
+        // On macOS muda labels it "Quit <app name>", or "Quit" when the name is empty
         assert!(is_quit_label("Quit bright-tauri"));
-        assert!(is_quit_label("&Quit"));
+        assert!(is_quit_label("Quit"));
     }
 
     #[test]
@@ -90,6 +91,13 @@ mod tests {
         assert!(!is_quit_label("Hide Others"));
         assert!(!is_quit_label("About bright-tauri"));
         assert!(!is_quit_label(""));
+    }
+
+    #[test]
+    fn items_that_only_mention_quit_are_not_taken_for_it() {
+        assert!(!is_quit_label("About Quit Tracker"));
+        assert!(!is_quit_label("Hide Quit Tracker"));
+        assert!(!is_quit_label("Quitter"));
     }
 
     #[test]
