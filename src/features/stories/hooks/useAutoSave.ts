@@ -6,7 +6,7 @@
  */
 
 import debounce from 'lodash.debounce';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
@@ -159,16 +159,6 @@ export function useAutoSave<T>({
         lastSavedRef.current = savedContent;
         debouncedSave.current.cancel();
       },
-      // Reset function
-      reset: () => {
-        setSaveState('idle');
-        setError(null);
-        debouncedSave.current.cancel();
-        if (savedTimeoutRef.current) {
-          clearTimeout(savedTimeoutRef.current);
-          savedTimeoutRef.current = null;
-        }
-      },
     };
   });
 
@@ -200,12 +190,23 @@ export function useAutoSave<T>({
     });
   }, [content, enabled, saver]);
 
+  // Reset function
+  const reset = useCallback(() => {
+    setSaveState('idle');
+    setError(null);
+    debouncedSave.current.cancel();
+    if (savedTimeoutRef.current) {
+      clearTimeout(savedTimeoutRef.current);
+      savedTimeoutRef.current = null;
+    }
+  }, []);
+
   return {
     saveState,
     error,
     triggerSave: saver.triggerSave,
     flush: saver.flush,
     markSaved: saver.markSaved,
-    reset: saver.reset,
+    reset,
   };
 }
