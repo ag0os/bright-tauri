@@ -5,19 +5,33 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
+import type { CloseRequestedEvent } from '@tauri-apps/api/window';
 import { act, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
 import { createMockStoryDetail, mockTauriInvoke, renderWithProviders } from '@/test/utils';
 import { StoryEditor } from './StoryEditor';
 
-const appWindow = vi.hoisted(() => ({ stopListening: vi.fn() }));
+const appWindow = vi.hoisted(() => ({
+  stopListening: vi.fn(),
+  closeHandler: undefined as ((event: CloseRequestedEvent) => Promise<void>) | undefined,
+}));
 
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({
-    onCloseRequested: async () => appWindow.stopListening,
+    onCloseRequested: async (handler: (event: CloseRequestedEvent) => Promise<void>) => {
+      appWindow.closeHandler = handler;
+      return appWindow.stopListening;
+    },
     destroy: async () => {},
   }),
+}));
+
+// The toast action can change between renders; the close handler must use the current one.
+const toast = vi.hoisted(() => ({ state: { error: (_message: string) => '' } }));
+
+vi.mock('@/shared/stores/useToastStore', () => ({
+  useToastStore: (selector: (state: typeof toast.state) => unknown) => selector(toast.state),
 }));
 
 let edits = 0;
@@ -58,6 +72,8 @@ describe('StoryEditor saving', () => {
   beforeEach(() => {
     edits = 0;
     appWindow.stopListening.mockReset();
+    appWindow.closeHandler = undefined;
+    toast.state = { error: vi.fn() };
     useNavigationStore.setState({ currentRoute: { screen: 'story-editor', storyId: story.id } });
     mockTauriInvoke('get_story', story);
     mockTauriInvoke('create_story_snapshot', undefined);
@@ -95,6 +111,37 @@ describe('StoryEditor saving', () => {
     await type();
     await wait(2000);
     expect(saveCalls()).toHaveLength(1);
+  });
+
+  it('reports a failed save on close through the current toast action', async () => {
+    mockTauriInvoke('update_snapshot_content', () => {
+      throw new Error('disk full');
+    });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    renderWithProviders(<StoryEditor />);
+    await screen.findByRole('button', { name: 'Type' });
+
+    const firstError = toast.state.error;
+    const currentError = vi.fn();
+    toast.state = { error: currentError };
+    // A rerender picks up the new action; it also reloads the story (the load effect
+    // depends on it), so write again once the reload is done.
+    await type();
+    await waitFor(() =>
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === 'get_story')).toHaveLength(2),
+    );
+    await screen.findByRole('button', { name: 'Type' });
+    await type();
+
+    const handler = appWindow.closeHandler;
+    if (!handler) throw new Error('No close handler is registered');
+    await act(async () => {
+      await handler({ preventDefault: () => {} } as unknown as CloseRequestedEvent);
+    });
+
+    expect(currentError).toHaveBeenCalledTimes(1);
+    expect(firstError).not.toHaveBeenCalled();
+    consoleError.mockRestore();
   });
 
   it('stops listening for close requests when the editor unmounts', async () => {

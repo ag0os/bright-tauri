@@ -153,18 +153,14 @@ export function useAutoSave<T>({
       return;
     }
 
-    if (!enabled) {
-      debouncedSave.current.cancel();
-      return;
-    }
-
     // Schedule a save; each call postpones it, up to maxWait. Cancelling here would
-    // restart the maxWait clock, so the pending save is cancelled only when disabled
-    // and on unmount (in the effect above).
+    // restart the maxWait clock. When disabled, this call replaces any pending save
+    // with one through the disabled performSave, which saves nothing. Unmount cancels
+    // in the effect above.
     debouncedSave.current(() => {
       void performSave(content);
     });
-  }, [content, enabled, performSave]);
+  }, [content, performSave]);
 
   // Manual save trigger
   const triggerSave = useCallback(() => {
