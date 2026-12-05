@@ -32,8 +32,8 @@ export interface UseAutoSaveReturn<T> {
   triggerSave: () => void;
   /**
    * Save now if the content changed since the last successful save, after any save
-   * already running. Resolves true when nothing is left unsaved, false when the save
-   * failed. Never rejects.
+   * already running, and again for content that changes meanwhile. Resolves true when
+   * nothing is left unsaved, false when a save failed. Never rejects.
    */
   flush: () => Promise<boolean>;
   /** Take this content as already saved (for example, just loaded); drops a pending save */
@@ -138,9 +138,12 @@ export function useAutoSave<T>({
 
     // Save the content as it is when this save's turn comes, unless it is already saved
     const saveLatest = (): Promise<boolean> => {
-      const save = saveQueue.then(() =>
-        contentRef.current === lastSavedRef.current ? true : performSave(contentRef.current),
-      );
+      // A save that throws counts as failed and never blocks the saves after it
+      const save = saveQueue
+        .then(() =>
+          contentRef.current === lastSavedRef.current ? true : performSave(contentRef.current),
+        )
+        .catch(() => false);
       saveQueue = save;
       return save;
     };
@@ -151,9 +154,14 @@ export function useAutoSave<T>({
       triggerSave: () => {
         void saveLatest();
       },
-      flush: (): Promise<boolean> => {
+      // Save until the saved text is the latest, stopping at a failed save
+      flush: async (): Promise<boolean> => {
         debouncedSave.current.cancel();
-        return saveLatest();
+        let saved = await saveLatest();
+        while (saved && enabledRef.current && contentRef.current !== lastSavedRef.current) {
+          saved = await saveLatest();
+        }
+        return saved;
       },
       markSaved: (savedContent: T) => {
         lastSavedRef.current = savedContent;

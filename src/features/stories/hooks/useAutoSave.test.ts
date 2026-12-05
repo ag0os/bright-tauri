@@ -769,7 +769,10 @@ describe('useAutoSave', () => {
       let flushed: boolean | undefined;
       let flushing: Promise<boolean> | undefined;
       await act(async () => {
-        flushing = result.current.flush();
+        flushing = result.current.flush().then((value) => {
+          flushed = value;
+          return value;
+        });
       });
       expect(pending).toHaveLength(1);
 
@@ -781,7 +784,7 @@ describe('useAutoSave', () => {
 
       await act(async () => {
         pending[1].resolve();
-        flushed = await flushing;
+        await flushing;
       });
       expect(flushed).toBe(true);
       expect(onSave).toHaveBeenCalledTimes(2);
@@ -812,6 +815,96 @@ describe('useAutoSave', () => {
 
       expect(flushed).toBe(true);
       expect(onSave).toHaveBeenCalledTimes(1);
+    });
+
+    it('flush saves text that arrives during its own save before it resolves', async () => {
+      const { onSave, pending } = deferredSaves();
+
+      const { result, rerender } = renderHook(
+        ({ content }) => useAutoSave({ content, onSave, delay: 1000 }),
+        { initialProps: { content: 'Initial' } },
+      );
+
+      rerender({ content: 'Draft 1' });
+      let flushed: boolean | undefined;
+      let flushing: Promise<boolean> | undefined;
+      await act(async () => {
+        flushing = result.current.flush().then((value) => {
+          flushed = value;
+          return value;
+        });
+      });
+      expect(pending.map((save) => save.content)).toEqual(['Draft 1']);
+
+      rerender({ content: 'Draft 2' });
+      await act(async () => {
+        pending[0].resolve();
+      });
+      expect(pending.map((save) => save.content)).toEqual(['Draft 1', 'Draft 2']);
+      expect(flushed).toBeUndefined();
+
+      await act(async () => {
+        pending[1].resolve();
+        await flushing;
+      });
+      expect(flushed).toBe(true);
+    });
+
+    it('flush stops at a failed save, even with newer text waiting', async () => {
+      const { onSave, pending } = deferredSaves();
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      const { result, rerender } = renderHook(
+        ({ content }) => useAutoSave({ content, onSave, delay: 1000 }),
+        { initialProps: { content: 'Initial' } },
+      );
+
+      rerender({ content: 'Draft 1' });
+      let flushing: Promise<boolean> | undefined;
+      await act(async () => {
+        flushing = result.current.flush();
+      });
+      rerender({ content: 'Draft 2' });
+      let flushed: boolean | undefined;
+      await act(async () => {
+        pending[0].reject(new Error('disk full'));
+        flushed = await flushing;
+      });
+
+      expect(flushed).toBe(false);
+      expect(onSave).toHaveBeenCalledTimes(1);
+      consoleError.mockRestore();
+    });
+
+    it('a save that throws past its own error handling leaves later saves working', async () => {
+      const onSave = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('disk full'))
+        .mockResolvedValue(undefined);
+      // The failed save's own logging throws, so the error escapes the save
+      const consoleError = vi.spyOn(console, 'error').mockImplementationOnce(() => {
+        throw new Error('console unavailable');
+      });
+
+      const { result, rerender } = renderHook(
+        ({ content }) => useAutoSave({ content, onSave, delay: 1000 }),
+        { initialProps: { content: 'Initial' } },
+      );
+
+      rerender({ content: 'Draft 1' });
+      let first: boolean | undefined;
+      await act(async () => {
+        first = await result.current.flush();
+      });
+      let second: boolean | undefined;
+      await act(async () => {
+        second = await result.current.flush();
+      });
+
+      expect(first).toBe(false);
+      expect(second).toBe(true);
+      expect(onSave).toHaveBeenCalledTimes(2);
+      consoleError.mockRestore();
     });
 
     it('a debounced save that comes due while another runs waits its turn', async () => {
