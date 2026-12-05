@@ -39,6 +39,14 @@ const CLOSE_SAVE_FAILED_MESSAGE =
 
 export function StoryEditor() {
   const currentRoute = useNavigationStore((state) => state.currentRoute);
+  // Extract story ID from route
+  const storyId = currentRoute.screen === 'story-editor' ? currentRoute.storyId : null;
+  // One editor per story: opening another story starts a fresh editor, so no save, close
+  // state or loaded content of one story ever applies to another
+  return <StoryEditorForStory key={storyId} storyId={storyId} />;
+}
+
+function StoryEditorForStory({ storyId }: { storyId: string | null }) {
   const navigate = useNavigationStore((state) => state.navigate);
   const goBack = useNavigationStore((state) => state.goBack);
   const updateStory = useStoriesStore((state) => state.updateStory);
@@ -57,15 +65,12 @@ export function StoryEditor() {
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Extract story ID from route
-  const storyId = currentRoute.screen === 'story-editor' ? currentRoute.storyId : null;
-
   // Close requests (docs/contracts/story-editor.md, EDITOR-001 and EDITOR-002):
   // set after a failed save on close, so the next close leaves without saving
   const leaveOnCloseRef = useRef(false);
   // set while a save on close runs, so another close leaves without waiting for it
   const closeSaveRunningRef = useRef(false);
-  // set when a second close has destroyed the window during a save on close
+  // set once the window is destroyed
   const closedRef = useRef(false);
 
   // Memoized save callback - saves to snapshot via DBV system
@@ -81,15 +86,20 @@ export function StoryEditor() {
     [storyId],
   );
 
+  // Only a loaded story is saved or snapshotted, so a failed load never writes
+  const storyLoaded = !isLoadingStory && !!story;
+  // Close requests are handled once a story is open; before that there is nothing to
+  // save, so the window closes as usual
+  const storyOpened = story !== null;
+
   // Auto-save content changes to database via DBV system: 5s after the last change,
   // and at least every 30s while typing nonstop. Updates the current snapshot in place.
-  // Only a loaded story is saved, so a failed load never writes.
   const { saveState, flush, markSaved } = useAutoSave({
     content,
     onSave: handleSaveContent,
     delay: 5000,
     maxWait: 30000,
-    enabled: !isLoadingStory && !!story,
+    enabled: storyLoaded,
   });
 
   // Load story on mount - content comes from activeSnapshot (DBV system)
@@ -108,8 +118,6 @@ export function StoryEditor() {
         setContent(snapshotContent);
         setTitle(loadedStory.title);
       } catch (error) {
-        // No story is loaded, so nothing is saved under this id
-        setStory(null);
         const message = error instanceof Error ? error.message : 'Failed to load story';
         showError(message);
       } finally {
@@ -126,26 +134,40 @@ export function StoryEditor() {
   const showErrorRef = useRef(showError);
   showErrorRef.current = showError;
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: storyId resets the close state, so a newly opened story saves on close again
   useEffect(() => {
+    if (!storyOpened) return;
     const appWindow = getCurrentWindow();
+    // If the window cannot be destroyed it stays open, and the next close tries again
+    const destroyWindow = async () => {
+      try {
+        await appWindow.destroy();
+        closedRef.current = true;
+      } catch (error) {
+        console.error('Could not close the window:', error);
+      }
+    };
     const listening = appWindow
       .onCloseRequested(async (event) => {
         // We destroy the window ourselves
         event.preventDefault();
         if (leaveOnCloseRef.current || closeSaveRunningRef.current) {
           // A save on close failed or is still running: leave without waiting for it
-          closedRef.current = true;
-          await appWindow.destroy();
+          await destroyWindow();
           return;
         }
         closeSaveRunningRef.current = true;
-        const saved = await flushRef.current();
-        closeSaveRunningRef.current = false;
+        let saved = false;
+        try {
+          saved = await flushRef.current();
+        } catch (error) {
+          console.error('Save on close failed:', error);
+        } finally {
+          closeSaveRunningRef.current = false;
+        }
         // A second close request has already closed the window
         if (closedRef.current) return;
         if (saved) {
-          await appWindow.destroy();
+          await destroyWindow();
           return;
         }
         leaveOnCloseRef.current = true;
@@ -158,11 +180,9 @@ export function StoryEditor() {
       });
 
     return () => {
-      // Leaving this story: the next one saves on close again
-      leaveOnCloseRef.current = false;
       void listening.then((stopListening) => stopListening());
     };
-  }, [storyId]);
+  }, [storyOpened]);
 
   useEffect(() => {
     if (isEditingTitle) {
@@ -181,7 +201,7 @@ export function StoryEditor() {
     storyId: storyId ?? '',
     content,
     wordCount,
-    enabled: !isLoadingStory && !!storyId,
+    enabled: storyLoaded,
     trigger: snapshotTrigger,
     characterThreshold: snapshotCharacterThreshold,
     maxSnapshots: maxSnapshotsPerVersion,

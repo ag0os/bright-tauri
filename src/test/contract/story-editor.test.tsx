@@ -145,16 +145,19 @@ describe('StoryEditor Contract', () => {
   });
 
   it('EDITOR-001 with nothing newer than the last save, the window closes without writing', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     await openEditor();
     await write('Write first draft');
+    // The autosave 5 s after the change writes the text
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(saveCalls()).toHaveLength(1);
+
     await requestClose();
+
     expect(saveCalls()).toHaveLength(1);
     expect(appWindow.destroy).toHaveBeenCalledTimes(1);
-
-    await requestClose();
-
-    expect(saveCalls()).toHaveLength(1);
-    expect(appWindow.destroy).toHaveBeenCalledTimes(2);
   });
 
   it('EDITOR-002 a failed final save keeps the window open once and shows the error; the next close closes without saving', async () => {
@@ -246,6 +249,30 @@ describe('StoryEditor Contract', () => {
     );
     expect(appWindow.destroy).not.toHaveBeenCalled();
 
+    await act(async () => {
+      saves[1].resolve();
+      await closing;
+    });
+    expect(appWindow.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('EDITOR-001 text written while the save on close runs is saved too before the window is destroyed', async () => {
+    const saves = deferredSaves();
+    await openEditor();
+    await write('Write first draft');
+
+    const { closing } = startClose();
+    await vi.waitFor(() => expect(saveCalls()).toHaveLength(1));
+    await write('Write second draft');
+    await act(async () => {
+      saves[0].resolve();
+    });
+
+    await vi.waitFor(() => expect(saveCalls()).toHaveLength(2));
+    expect(saveCalls()[1][1]).toEqual(
+      expect.objectContaining({ content: draft('The storm came at dusk') }),
+    );
+    expect(appWindow.destroy).not.toHaveBeenCalled();
     await act(async () => {
       saves[1].resolve();
       await closing;
