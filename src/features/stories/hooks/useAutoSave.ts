@@ -17,6 +17,8 @@ export interface UseAutoSaveOptions<T> {
   onSave: (content: T) => Promise<void>;
   /** Debounce delay in milliseconds (default: 30000ms = 30 seconds) */
   delay?: number;
+  /** Longest a change waits for a save while the content keeps changing (default: no limit) */
+  maxWait?: number;
   /** Whether auto-save is enabled (default: true) */
   enabled?: boolean;
 }
@@ -28,6 +30,11 @@ export interface UseAutoSaveReturn {
   error: string | null;
   /** Manually trigger a save */
   triggerSave: () => void;
+  /**
+   * Save now if the content changed since the last successful save.
+   * Resolves true when nothing is left unsaved, false when the save failed. Never rejects.
+   */
+  flush: () => Promise<boolean>;
   /** Reset save state and error */
   reset: () => void;
 }
@@ -49,10 +56,22 @@ export interface UseAutoSaveReturn {
  * });
  * ```
  */
+function createDebouncedSave(delay: number, maxWait: number | undefined) {
+  // lodash treats a present but undefined maxWait as maxWait = delay, so pass it only when given.
+  return debounce(
+    (callback: () => void) => {
+      callback();
+    },
+    delay,
+    maxWait === undefined ? undefined : { maxWait },
+  );
+}
+
 export function useAutoSave<T>({
   content,
   onSave,
   delay = 30000,
+  maxWait,
   enabled = true,
 }: UseAutoSaveOptions<T>): UseAutoSaveReturn {
   const [saveState, setSaveState] = useState<SaveState>('idle');
@@ -69,19 +88,23 @@ export function useAutoSave<T>({
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
 
+  // The content of the last successful save; the initial content counts as saved
+  const lastSavedRef = useRef(content);
+
   // Track timeout for cleanup
   const savedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Save function - uses refs to avoid dependency on onSave
   const performSave = useCallback(
-    async (contentToSave: T) => {
-      if (!enabled) return;
+    async (contentToSave: T): Promise<boolean> => {
+      if (!enabled) return true;
 
       setSaveState('saving');
       setError(null);
 
       try {
         await onSaveRef.current(contentToSave);
+        lastSavedRef.current = contentToSave;
         setSaveState('saved');
 
         // Clear any existing timeout
@@ -94,28 +117,24 @@ export function useAutoSave<T>({
           setSaveState('idle');
           savedTimeoutRef.current = null;
         }, 2000);
+        return true;
       } catch (err) {
         const errorMessage = err instanceof Error ? err.message : 'Save failed';
         setError(errorMessage);
         setSaveState('error');
         console.error('Auto-save error:', err);
+        return false;
       }
     },
     [enabled],
   );
 
   // Create debounced save function
-  const debouncedSave = useRef(
-    debounce((callback: () => void) => {
-      callback();
-    }, delay),
-  );
+  const debouncedSave = useRef(createDebouncedSave(delay, maxWait));
 
-  // Update debounce delay if it changes
+  // Update debounce timing if it changes
   useEffect(() => {
-    debouncedSave.current = debounce((callback: () => void) => {
-      callback();
-    }, delay);
+    debouncedSave.current = createDebouncedSave(delay, maxWait);
 
     return () => {
       debouncedSave.current.cancel();
@@ -124,7 +143,7 @@ export function useAutoSave<T>({
         clearTimeout(savedTimeoutRef.current);
       }
     };
-  }, [delay]);
+  }, [delay, maxWait]);
 
   // Trigger auto-save when content changes
   useEffect(() => {
@@ -135,25 +154,28 @@ export function useAutoSave<T>({
     }
 
     if (!enabled) {
+      debouncedSave.current.cancel();
       return;
     }
 
-    // Cancel any pending save and schedule a new one
-    debouncedSave.current.cancel();
+    // Schedule a save; each call postpones it, up to maxWait. Cancelling here would
+    // restart the maxWait clock, so the pending save is cancelled only when disabled
+    // and on unmount (in the effect above).
     debouncedSave.current(() => {
       void performSave(content);
     });
-
-    // Cleanup: cancel pending saves on unmount
-    return () => {
-      debouncedSave.current.cancel();
-    };
   }, [content, enabled, performSave]);
 
   // Manual save trigger
   const triggerSave = useCallback(() => {
     debouncedSave.current.cancel();
     void performSave(contentRef.current);
+  }, [performSave]);
+
+  const flush = useCallback(async (): Promise<boolean> => {
+    debouncedSave.current.cancel();
+    if (contentRef.current === lastSavedRef.current) return true;
+    return performSave(contentRef.current);
   }, [performSave]);
 
   // Reset function
@@ -171,6 +193,7 @@ export function useAutoSave<T>({
     saveState,
     error,
     triggerSave,
+    flush,
     reset,
   };
 }
