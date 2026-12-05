@@ -6,7 +6,7 @@
  */
 
 import debounce from 'lodash.debounce';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
@@ -94,54 +94,83 @@ export function useAutoSave<T>({
   // The content of the last successful save; the initial content counts as saved
   const lastSavedRef = useRef(content);
 
-  // Saves run one at a time, in order: each waits for the one before it
-  const saveQueueRef = useRef<Promise<boolean>>(Promise.resolve(true));
-
   // Track timeout for cleanup
   const savedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Save function - uses refs to avoid dependency on onSave
-  const performSave = useCallback(async (contentToSave: T): Promise<boolean> => {
-    if (!enabledRef.current) return true;
-
-    // A new save supersedes the previous one's "saved" indicator
-    if (savedTimeoutRef.current) {
-      clearTimeout(savedTimeoutRef.current);
-    }
-    setSaveState('saving');
-    setError(null);
-
-    try {
-      await onSaveRef.current(contentToSave);
-      lastSavedRef.current = contentToSave;
-      setSaveState('saved');
-
-      // Reset to idle after showing "saved" for a moment
-      savedTimeoutRef.current = setTimeout(() => {
-        setSaveState('idle');
-        savedTimeoutRef.current = null;
-      }, 2000);
-      return true;
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Save failed';
-      setError(errorMessage);
-      setSaveState('error');
-      console.error('Auto-save error:', err);
-      return false;
-    }
-  }, []);
-
-  // Save the content as it is when this save's turn comes, unless it is already saved
-  const saveLatest = useCallback((): Promise<boolean> => {
-    const save = saveQueueRef.current.then(() =>
-      contentRef.current === lastSavedRef.current ? true : performSave(contentRef.current),
-    );
-    saveQueueRef.current = save;
-    return save;
-  }, [performSave]);
-
   // Create debounced save function
   const debouncedSave = useRef(createDebouncedSave(delay, maxWait));
+
+  // The save functions read only refs and state setters, so they are created once
+  const [saver] = useState(() => {
+    // Saves run one at a time, in order: each waits for the one before it
+    let saveQueue: Promise<unknown> = Promise.resolve();
+
+    // Save function - uses refs to avoid dependency on onSave
+    const performSave = async (contentToSave: T): Promise<boolean> => {
+      if (!enabledRef.current) return true;
+
+      // A new save supersedes the previous one's "saved" indicator
+      if (savedTimeoutRef.current) {
+        clearTimeout(savedTimeoutRef.current);
+      }
+      setSaveState('saving');
+      setError(null);
+
+      try {
+        await onSaveRef.current(contentToSave);
+        lastSavedRef.current = contentToSave;
+        setSaveState('saved');
+
+        // Reset to idle after showing "saved" for a moment
+        savedTimeoutRef.current = setTimeout(() => {
+          setSaveState('idle');
+          savedTimeoutRef.current = null;
+        }, 2000);
+        return true;
+      } catch (err) {
+        const errorMessage = err instanceof Error ? err.message : 'Save failed';
+        setError(errorMessage);
+        setSaveState('error');
+        console.error('Auto-save error:', err);
+        return false;
+      }
+    };
+
+    // Save the content as it is when this save's turn comes, unless it is already saved
+    const saveLatest = (): Promise<boolean> => {
+      const save = saveQueue.then(() =>
+        contentRef.current === lastSavedRef.current ? true : performSave(contentRef.current),
+      );
+      saveQueue = save;
+      return save;
+    };
+
+    return {
+      saveLatest,
+      // Manual save trigger; a pending debounced save then finds nothing new to save
+      triggerSave: () => {
+        void saveLatest();
+      },
+      flush: (): Promise<boolean> => {
+        debouncedSave.current.cancel();
+        return saveLatest();
+      },
+      markSaved: (savedContent: T) => {
+        lastSavedRef.current = savedContent;
+        debouncedSave.current.cancel();
+      },
+      // Reset function
+      reset: () => {
+        setSaveState('idle');
+        setError(null);
+        debouncedSave.current.cancel();
+        if (savedTimeoutRef.current) {
+          clearTimeout(savedTimeoutRef.current);
+          savedTimeoutRef.current = null;
+        }
+      },
+    };
+  });
 
   // Update debounce timing if it changes
   useEffect(() => {
@@ -167,43 +196,16 @@ export function useAutoSave<T>({
     // Schedule a save; each call postpones it, up to maxWait. Cancelling here would
     // restart the maxWait clock. The save skips content that is already saved.
     debouncedSave.current(() => {
-      void saveLatest();
+      void saver.saveLatest();
     });
-  }, [content, enabled, saveLatest]);
-
-  // Manual save trigger
-  const triggerSave = useCallback(() => {
-    debouncedSave.current.cancel();
-    void saveLatest();
-  }, [saveLatest]);
-
-  const flush = useCallback((): Promise<boolean> => {
-    debouncedSave.current.cancel();
-    return saveLatest();
-  }, [saveLatest]);
-
-  const markSaved = useCallback((savedContent: T) => {
-    lastSavedRef.current = savedContent;
-    debouncedSave.current.cancel();
-  }, []);
-
-  // Reset function
-  const reset = useCallback(() => {
-    setSaveState('idle');
-    setError(null);
-    debouncedSave.current.cancel();
-    if (savedTimeoutRef.current) {
-      clearTimeout(savedTimeoutRef.current);
-      savedTimeoutRef.current = null;
-    }
-  }, []);
+  }, [content, enabled, saver]);
 
   return {
     saveState,
     error,
-    triggerSave,
-    flush,
-    markSaved,
-    reset,
+    triggerSave: saver.triggerSave,
+    flush: saver.flush,
+    markSaved: saver.markSaved,
+    reset: saver.reset,
   };
 }

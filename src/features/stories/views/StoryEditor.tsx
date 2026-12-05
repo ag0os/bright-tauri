@@ -60,10 +60,13 @@ export function StoryEditor() {
   // Extract story ID from route
   const storyId = currentRoute.screen === 'story-editor' ? currentRoute.storyId : null;
 
-  // How the next close request behaves (docs/contracts/story-editor.md, EDITOR-001 and
-  // EDITOR-002): 'save' saves first; 'saving' means a save on close is running;
-  // 'leave' closes without saving (after a failed save on close, or a second close).
-  const closeModeRef = useRef<'save' | 'saving' | 'leave'>('save');
+  // Close requests (docs/contracts/story-editor.md, EDITOR-001 and EDITOR-002):
+  // set after a failed save on close, so the next close leaves without saving
+  const leaveOnCloseRef = useRef(false);
+  // set while a save on close runs, so another close leaves without waiting for it
+  const closeSaveRunningRef = useRef(false);
+  // set when a second close has destroyed the window during a save on close
+  const closedRef = useRef(false);
 
   // Memoized save callback - saves to snapshot via DBV system
   // Backend resolves the active snapshot internally from storyId
@@ -73,9 +76,7 @@ export function StoryEditor() {
       const wordCountValue = countLexicalWords(newContent);
       await updateSnapshotContent(storyId, newContent, wordCountValue);
       // A save that succeeds after a failed save on close lets the next close save again
-      if (closeModeRef.current === 'leave') {
-        closeModeRef.current = 'save';
-      }
+      leaveOnCloseRef.current = false;
     },
     [storyId],
   );
@@ -125,39 +126,41 @@ export function StoryEditor() {
   const showErrorRef = useRef(showError);
   showErrorRef.current = showError;
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: storyId resets the close mode, so a newly opened story saves on close again
+  // biome-ignore lint/correctness/useExhaustiveDependencies: storyId resets the close state, so a newly opened story saves on close again
   useEffect(() => {
-    closeModeRef.current = 'save';
     const appWindow = getCurrentWindow();
     const listening = appWindow
       .onCloseRequested(async (event) => {
         // We destroy the window ourselves
         event.preventDefault();
-        if (closeModeRef.current !== 'save') {
+        if (leaveOnCloseRef.current || closeSaveRunningRef.current) {
           // A save on close failed or is still running: leave without waiting for it
-          closeModeRef.current = 'leave';
+          closedRef.current = true;
           await appWindow.destroy();
           return;
         }
-        closeModeRef.current = 'saving';
+        closeSaveRunningRef.current = true;
         const saved = await flushRef.current();
+        closeSaveRunningRef.current = false;
         // A second close request has already closed the window
-        if (closeModeRef.current !== 'saving') return;
+        if (closedRef.current) return;
         if (saved) {
           await appWindow.destroy();
           return;
         }
-        closeModeRef.current = 'leave';
+        leaveOnCloseRef.current = true;
         showErrorRef.current(CLOSE_SAVE_FAILED_MESSAGE);
       })
       .catch((error) => {
         // Without a listener the window closes natively, without saving first
         console.error('Could not listen for window close:', error);
-        return null;
+        return () => undefined;
       });
 
     return () => {
-      void listening.then((stopListening) => stopListening?.());
+      // Leaving this story: the next one saves on close again
+      leaveOnCloseRef.current = false;
+      void listening.then((stopListening) => stopListening());
     };
   }, [storyId]);
 

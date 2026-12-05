@@ -133,6 +133,31 @@ describe('StoryEditor saving', () => {
     expect(saveCalls()).toHaveLength(0);
   });
 
+  it("never writes the previous story's text into a story that fails to load", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    renderWithProviders(<StoryEditor />);
+    await screen.findByRole('button', { name: 'Type' });
+    await type();
+
+    mockTauriInvoke('get_story', () => {
+      throw new Error('database is locked');
+    });
+    await act(async () => {
+      useNavigationStore.setState({ currentRoute: { screen: 'story-editor', storyId: 'story-2' } });
+    });
+    await waitFor(() =>
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === 'get_story')).toHaveLength(2),
+    );
+    await wait(30000);
+    const handler = appWindow.closeHandler;
+    if (!handler) throw new Error('No close handler is registered');
+    await act(async () => {
+      await handler({ preventDefault: () => {} } as unknown as CloseRequestedEvent);
+    });
+
+    expect(saveCalls()).toHaveLength(0);
+  });
+
   it('takes a newly opened story as saved after switching stories', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     renderWithProviders(<StoryEditor />);
