@@ -14,6 +14,7 @@ import {
   StackSimple,
   WarningCircle,
 } from '@phosphor-icons/react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RichTextEditor } from '@/editor/RichTextEditor';
 import { useSettingsStore } from '@/features/settings/stores/useSettingsStore';
@@ -32,6 +33,9 @@ import '@/design-system/tokens/atoms/button/minimal-squared.css';
 import '@/design-system/tokens/atoms/input/filled-background.css';
 import '@/design-system/tokens/spacing.css';
 import './StoryEditor.css';
+
+const CLOSE_SAVE_FAILED_MESSAGE =
+  "Your latest changes couldn't be saved. Close again to leave without them.";
 
 export function StoryEditor() {
   const currentRoute = useNavigationStore((state) => state.currentRoute);
@@ -97,20 +101,60 @@ export function StoryEditor() {
     [storyId],
   );
 
-  // Auto-save content changes to database via DBV system (30s debounce)
-  // This updates the current snapshot in place for crash protection
-  const { saveState } = useAutoSave({
+  // Auto-save content changes to database via DBV system: 5s after the last change,
+  // and at least every 30s while typing nonstop. Updates the current snapshot in place.
+  const { saveState, flush } = useAutoSave({
     content,
     onSave: handleSaveContent,
+    delay: 5000,
+    maxWait: 30000,
     enabled: !isLoadingStory && !!storyId,
   });
+
+  // Closing the window does not unmount the editor, so save before it is destroyed
+  // (docs/contracts/story-editor.md, EDITOR-001 and EDITOR-002).
+  const flushRef = useRef(flush);
+  flushRef.current = flush;
+  // Set when a save on close failed: the next close leaves without saving.
+  const closeWithoutSavingRef = useRef(false);
+
+  useEffect(() => {
+    if (saveState === 'saved') {
+      closeWithoutSavingRef.current = false;
+    }
+  }, [saveState]);
+
+  useEffect(() => {
+    const appWindow = getCurrentWindow();
+    const unlisten = appWindow.onCloseRequested(async (event) => {
+      // We destroy the window ourselves, so a throw cannot skip it.
+      event.preventDefault();
+      let saved = true;
+      try {
+        if (!closeWithoutSavingRef.current) {
+          saved = await flushRef.current();
+        }
+      } finally {
+        if (saved) {
+          await appWindow.destroy();
+        } else {
+          closeWithoutSavingRef.current = true;
+          showError(CLOSE_SAVE_FAILED_MESSAGE);
+        }
+      }
+    });
+
+    return () => {
+      void unlisten.then((stopListening) => stopListening());
+    };
+  }, [showError]);
 
   // Calculate word count by extracting text from Lexical editor state
   const wordCount = useMemo(() => countLexicalWords(content), [content]);
 
   // Auto-snapshot: creates new snapshots for history restore points
   // Works alongside useAutoSave (two-layer model):
-  // - useAutoSave (30s): Updates current snapshot in place (crash protection)
+  // - useAutoSave (5s, 30s max): Updates current snapshot in place (crash protection)
   // - useAutoSnapshot: Creates new snapshots for history restore points
   useAutoSnapshot({
     storyId: storyId ?? '',
