@@ -141,3 +141,10 @@ Throwaway mockups: inside a work (one action, "Add chapter"); inside a grouping,
 - Choice 2, A (one story child per kind, no nesting), B as first offered (each kind lists allowed children) and C (anything in anything): not chosen; his reasoning: a collection "could be a collection of anything", grouping follows the author's mindset, a novel is one cohesive thing. D came from his words.
 - Choice 1, A (fixed in code): not chosen; his reason for B: one source of truth for the kinds.
 - Choice 1, C (per universe): not chosen now; his words: B is a middle ground to expand from later.
+
+## 4. Changes after the go-ahead
+
+- 2026-12-10 19:16, correction: in section 2, the ruling of 12:37 that reordering is "out of this feature, a later fix" was superseded the same day by the confirmation of 13:14 ("1. in") and the go-ahead; it stayed in this file by an assembly error. Reordering is in scope (CONTAINER-VIEW-003).
+- 2026-12-10 19:16, correction: the evidence counts seven test files pinning the fixed lists; the builder's backbrief found an eighth, `src/features/stories/stores/useStoriesStore.test.ts`.
+- 2026-12-10 19:16, rulings on the builder's backbrief, the user's words: clicking "Add chapter" or "Add scene" opens a "dialog asking for a title like the others"; "Add story" and "Add container" open a "dialog iwth field" (the type or kind is a field in the dialog, no dropdown on the button); after creating from inside a container the app will "stay in the container"; "description shouldn't be required". On the Shepherd's recommendations, accepted with "your recommendations on the next two": stored screenplay stories are renamed to script by a migration; changing a container's kind is refused, with a readable reason, when its children would break the new kind's rule.
+- 2026-12-10 19:16, a decision the gates forced, the builder's proposal: the one definition of kinds lives on the Rust side as bundled data and is served to the screens by a command, because the mutation tools cannot follow a file shared between `src` and `src-tauri`.
