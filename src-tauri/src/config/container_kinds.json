@@ -1,0 +1,42 @@
+[
+  {
+    "id": "novel",
+    "label": "Novel",
+    "category": "work",
+    "partStoryType": "chapter",
+    "partLabel": "Chapter",
+    "partPluralLabel": "Chapters",
+    "preferredStoryType": null,
+    "preferredContainerKind": null
+  },
+  {
+    "id": "screenplay",
+    "label": "Screenplay",
+    "category": "work",
+    "partStoryType": "scene",
+    "partLabel": "Scene",
+    "partPluralLabel": "Scenes",
+    "preferredStoryType": null,
+    "preferredContainerKind": null
+  },
+  {
+    "id": "series",
+    "label": "Series",
+    "category": "grouping",
+    "partStoryType": null,
+    "partLabel": null,
+    "partPluralLabel": null,
+    "preferredStoryType": "episode",
+    "preferredContainerKind": "novel"
+  },
+  {
+    "id": "collection",
+    "label": "Collection",
+    "category": "grouping",
+    "partStoryType": null,
+    "partLabel": null,
+    "partPluralLabel": null,
+    "preferredStoryType": null,
+    "preferredContainerKind": null
+  }
+]

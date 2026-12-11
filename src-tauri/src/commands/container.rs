@@ -1,43 +1,23 @@
 use crate::db::Database;
 use crate::models::{
-    Container, ContainerChildren, CreateContainerInput, StorySummary, UpdateContainerInput,
+    Container, ContainerChildren, ContainerKind, CreateContainerInput, StorySummary,
+    UpdateContainerInput,
 };
 use crate::repositories::{ContainerRepository, StoryRepository};
+use crate::services::container_service;
 use tauri::State;
+
+#[tauri::command]
+pub fn list_container_kinds() -> Vec<ContainerKind> {
+    container_service::list_container_kinds()
+}
 
 #[tauri::command]
 pub fn create_container(
     db: State<Database>,
     input: CreateContainerInput,
 ) -> Result<Container, String> {
-    // Validate inputs
-    let trimmed_title = input.title.trim();
-    if trimmed_title.is_empty() {
-        return Err("Title cannot be empty".to_string());
-    }
-    if input.title.len() > 255 {
-        return Err("Title too long (max 255 characters)".to_string());
-    }
-
-    const VALID_TYPES: &[&str] = &["novel", "series", "collection"];
-    let container_type = input.container_type.as_str();
-    if !VALID_TYPES.contains(&container_type) {
-        return Err(format!(
-            "Invalid container type: {container_type}. Must be one of: novel, series, collection"
-        ));
-    }
-
-    // Create the container in the database
-    ContainerRepository::create(
-        &db,
-        input.universe_id,
-        input.parent_container_id,
-        input.container_type,
-        input.title,
-        input.description,
-        input.order.unwrap_or(0),
-    )
-    .map_err(|e| e.to_string())
+    container_service::create_container(&db, input)
 }
 
 #[tauri::command]
@@ -76,15 +56,7 @@ pub fn update_container(
     id: String,
     input: UpdateContainerInput,
 ) -> Result<Container, String> {
-    ContainerRepository::update(
-        &db,
-        &id,
-        input.title,
-        input.description,
-        input.container_type,
-        input.order,
-    )
-    .map_err(|e| e.to_string())
+    container_service::update_container(&db, &id, input)
 }
 
 #[tauri::command]
@@ -104,46 +76,129 @@ pub fn reorder_container_children(
 
 #[cfg(test)]
 mod tests {
-    /// Test the validation logic for container creation
+    use super::*;
+    use rusqlite::params;
+    use tempfile::TempDir;
+
+    fn setup_test_db() -> (Database, TempDir) {
+        let temp_dir = TempDir::new().unwrap();
+        let db_path = temp_dir.path().join("test.db");
+        let db = Database::new(db_path).unwrap();
+
+        let conn = db.connection();
+        let conn = conn.lock().unwrap();
+        crate::db::migrations::run_migrations(&conn).unwrap();
+        drop(conn);
+
+        db.execute(
+            "INSERT INTO universes (id, name, description, created_at, updated_at, status)
+             VALUES (?, ?, ?, ?, ?, ?)",
+            params![
+                "universe-1",
+                "Test Universe",
+                "Test",
+                "2024-01-01T00:00:00Z",
+                "2024-01-01T00:00:00Z",
+                "active"
+            ],
+        )
+        .unwrap();
+
+        (db, temp_dir)
+    }
+
+    #[test]
+    fn test_list_container_kinds_command() {
+        let kinds = list_container_kinds();
+        let ids: Vec<&str> = kinds.iter().map(|kind| kind.id.as_str()).collect();
+        assert_eq!(ids, vec!["novel", "screenplay", "series", "collection"]);
+    }
+
     #[test]
     fn test_empty_title_detection() {
-        let title = "   ";
-        let trimmed = title.trim();
-        assert!(
-            trimmed.is_empty(),
-            "Whitespace-only title should be empty after trim"
+        let (db, _temp_dir) = setup_test_db();
+        let result = container_service::create_container(
+            &db,
+            CreateContainerInput {
+                universe_id: "universe-1".to_string(),
+                parent_container_id: None,
+                container_type: "novel".to_string(),
+                title: "   ".to_string(),
+                description: None,
+                order: None,
+            },
         );
+        assert_eq!(result.unwrap_err(), "Title cannot be empty");
     }
 
     #[test]
     fn test_title_length_limit() {
-        let valid_title = "a".repeat(255);
-        assert_eq!(
-            valid_title.len(),
-            255,
-            "Valid title should be exactly 255 chars"
+        let (db, _temp_dir) = setup_test_db();
+        let valid = container_service::create_container(
+            &db,
+            CreateContainerInput {
+                universe_id: "universe-1".to_string(),
+                parent_container_id: None,
+                container_type: "novel".to_string(),
+                title: "a".repeat(255),
+                description: None,
+                order: None,
+            },
         );
+        assert!(valid.is_ok());
 
-        let invalid_title = "a".repeat(256);
-        assert!(
-            invalid_title.len() > 255,
-            "Invalid title should exceed 255 chars"
+        let invalid = container_service::create_container(
+            &db,
+            CreateContainerInput {
+                universe_id: "universe-1".to_string(),
+                parent_container_id: None,
+                container_type: "novel".to_string(),
+                title: "a".repeat(256),
+                description: None,
+                order: None,
+            },
         );
+        assert_eq!(invalid.unwrap_err(), "Title too long (max 255 characters)");
     }
 
     #[test]
     fn test_valid_container_types() {
-        const VALID_TYPES: &[&str] = &["novel", "series", "collection"];
+        let (db, _temp_dir) = setup_test_db();
 
-        // Valid types
-        assert!(VALID_TYPES.contains(&"novel"));
-        assert!(VALID_TYPES.contains(&"series"));
-        assert!(VALID_TYPES.contains(&"collection"));
+        for valid_kind in ["novel", "screenplay", "series", "collection"] {
+            let result = container_service::create_container(
+                &db,
+                CreateContainerInput {
+                    universe_id: "universe-1".to_string(),
+                    parent_container_id: None,
+                    container_type: valid_kind.to_string(),
+                    title: format!("Test {valid_kind}"),
+                    description: None,
+                    order: None,
+                },
+            );
+            assert!(
+                result.is_ok(),
+                "Expected kind '{valid_kind}' to be accepted"
+            );
+        }
 
-        // Invalid types
-        assert!(!VALID_TYPES.contains(&"book"));
-        assert!(!VALID_TYPES.contains(&"chapter"));
-        assert!(!VALID_TYPES.contains(&"invalid"));
-        assert!(!VALID_TYPES.contains(&""));
+        for invalid_kind in ["book", "chapter", "invalid", ""] {
+            let result = container_service::create_container(
+                &db,
+                CreateContainerInput {
+                    universe_id: "universe-1".to_string(),
+                    parent_container_id: None,
+                    container_type: invalid_kind.to_string(),
+                    title: "Invalid".to_string(),
+                    description: None,
+                    order: None,
+                },
+            );
+            assert!(
+                result.is_err(),
+                "Expected kind '{invalid_kind}' to be rejected"
+            );
+        }
     }
 }

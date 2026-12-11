@@ -1,4 +1,5 @@
 pub mod container;
+pub mod container_kind;
 pub mod element;
 pub mod story;
 pub mod story_snapshot;
@@ -7,6 +8,10 @@ pub mod universe;
 
 pub use container::{
     Container, ContainerChildren, CreateContainerInput, UpdateContainerInput, MAX_NESTING_DEPTH,
+};
+pub use container_kind::{
+    container_kinds, find_container_kind, valid_container_kind_list, ContainerKind,
+    ContainerKindCategory,
 };
 pub use element::{
     CreateElementInput, Element, ElementRelationship, ElementType, UpdateElementInput,

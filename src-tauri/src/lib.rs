@@ -1,8 +1,8 @@
 mod commands;
-mod db;
-mod models;
-mod repositories;
-mod services;
+pub mod db;
+pub mod models;
+pub mod repositories;
+pub mod services;
 
 use tauri::Manager;
 
@@ -46,6 +46,7 @@ pub fn run() {
             commands::update_universe,
             commands::delete_universe,
             // Container commands
+            commands::list_container_kinds,
             commands::create_container,
             commands::get_container,
             commands::list_containers,
