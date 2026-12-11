@@ -1,7 +1,9 @@
 use crate::db::Database;
 use crate::models::{
-    CreateStoryInput, Story, StoryStatus, StoryType, UpdateStoryInput, VariationType,
+    find_container_kind, ContainerKindCategory, CreateStoryInput, Story, StoryStatus, StoryType,
+    UpdateStoryInput, VariationType,
 };
+use crate::repositories::ContainerRepository;
 use chrono::Utc;
 use rusqlite::{params, Result};
 use uuid::Uuid;
@@ -9,41 +11,51 @@ use uuid::Uuid;
 pub struct StoryRepository;
 
 impl StoryRepository {
-    /// Create a new Story with leaf protection validation
+    /// Create a new Story, enforcing work containment rules when placed in a container
     ///
-    /// If container_id is provided, this method validates that the container
-    /// doesn't have any child containers (leaf protection). A container can contain
-    /// either child containers OR stories, but not both.
-    ///
-    /// Note: Story creation will later be extended to also create an "Original"
-    /// version and initial snapshot (handled by the command layer or version repository).
+    /// If container_id refers to a work (novel, screenplay), the story must match that
+    /// work's part type (defaulting omitted story_type to the work's part). Groupings
+    /// (series, collection) accept stories of any type alongside child containers.
     pub fn create(db: &Database, input: CreateStoryInput) -> Result<Story> {
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
 
-        // Leaf Protection: Check if container has child containers
-        if let Some(ref container_id) = input.container_id {
-            let child_count = Self::get_child_container_count(db, container_id)?;
-            if child_count > 0 {
-                return Err(rusqlite::Error::InvalidParameterName(
-                    "Cannot add story to a container that has child containers".to_string(),
-                ));
+        let resolved_story_type = if let Some(ref container_id) = input.container_id {
+            let container = ContainerRepository::find_by_id(db, container_id)?;
+            if let Some(kind) = find_container_kind(&container.container_type) {
+                if kind.category == ContainerKindCategory::Work {
+                    let expected = kind.part_story_type.clone().unwrap_or(StoryType::Chapter);
+                    let chosen = input.story_type.clone().unwrap_or_else(|| expected.clone());
+                    if chosen != expected {
+                        let parts = kind
+                            .part_plural_label
+                            .as_deref()
+                            .unwrap_or("its parts")
+                            .to_lowercase();
+                        return Err(rusqlite::Error::InvalidParameterName(format!(
+                            "A {} holds only {}.",
+                            kind.label, parts
+                        )));
+                    }
+                    chosen
+                } else {
+                    input.story_type.clone().unwrap_or(StoryType::Chapter)
+                }
+            } else {
+                input.story_type.clone().unwrap_or(StoryType::Chapter)
             }
-        }
+        } else {
+            input.story_type.clone().unwrap_or(StoryType::Chapter)
+        };
 
         // Generate variation_group_id if this is a new story (not a variation)
         let variation_group_id = Uuid::new_v4().to_string();
 
         // Use serde serialization to get correct kebab-case format (e.g., "short-story")
-        let story_type_str = input
-            .story_type
-            .map(|st| {
-                serde_json::to_string(&st)
-                    .unwrap()
-                    .trim_matches('"')
-                    .to_string()
-            })
-            .unwrap_or_else(|| "chapter".to_string());
+        let story_type_str = serde_json::to_string(&resolved_story_type)
+            .unwrap()
+            .trim_matches('"')
+            .to_string();
         let variation_type_str = input
             .variation_type
             .map(|vt| {
@@ -194,6 +206,28 @@ impl StoryRepository {
     pub fn update(db: &Database, id: &str, input: UpdateStoryInput) -> Result<Story> {
         let now = Utc::now().to_rfc3339();
 
+        if let Some(ref new_story_type) = input.story_type {
+            let existing = Self::find_by_id(db, id)?;
+            if let Some(ref container_id) = existing.container_id {
+                let container = ContainerRepository::find_by_id(db, container_id)?;
+                if let Some(kind) = find_container_kind(&container.container_type) {
+                    if kind.category == ContainerKindCategory::Work
+                        && Some(new_story_type.clone()) != kind.part_story_type
+                    {
+                        let part_label = kind
+                            .part_label
+                            .as_deref()
+                            .unwrap_or("its part")
+                            .to_lowercase();
+                        return Err(rusqlite::Error::InvalidParameterName(format!(
+                            "A story inside a {} must be a {}.",
+                            kind.label, part_label
+                        )));
+                    }
+                }
+            }
+        }
+
         // Use serde serialization to get correct kebab-case/lowercase format
         let story_type_str = input.story_type.map(|st| {
             serde_json::to_string(&st)
@@ -313,20 +347,6 @@ impl StoryRepository {
             params![word_count, &now, id],
         )?;
         Ok(())
-    }
-
-    /// Get the count of child containers in a container (used for leaf protection)
-    fn get_child_container_count(db: &Database, container_id: &str) -> Result<i32> {
-        let conn = db.connection();
-        let conn = conn.lock().unwrap();
-
-        let count: i32 = conn.query_row(
-            "SELECT COUNT(*) FROM containers WHERE parent_container_id = ?1",
-            params![container_id],
-            |row| row.get(0),
-        )?;
-
-        Ok(count)
     }
 
     /// Helper function to map a row to Story struct
@@ -544,12 +564,12 @@ mod tests {
             create_test_story_input("Standalone Story", StoryType::ShortStory, None);
         let standalone = StoryRepository::create(&db, standalone_input).unwrap();
 
-        // Create a test container first
+        // Create a test grouping container first
         let container = ContainerRepository::create(
             &db,
             "universe-1".to_string(),
             None,
-            "novel".to_string(),
+            "collection".to_string(),
             "Test Container".to_string(),
             None,
             0,
@@ -658,11 +678,13 @@ mod tests {
 
     #[test]
     fn test_leaf_protection_blocks_story_in_non_leaf_container() {
+        // Rewritten pin (CONTAINER-KINDS-002 / CONTAINER-KINDS-003):
+        // Groupings with child containers accept stories of any type; works refuse non-matching types.
         use crate::repositories::container::ContainerRepository;
         let (db, _temp_dir) = setup_test_db();
 
-        // Create parent container (series)
-        let parent = ContainerRepository::create(
+        // Grouping (series) with a child container accepts stories alongside containers
+        let series = ContainerRepository::create(
             &db,
             "universe-1".to_string(),
             None,
@@ -673,11 +695,10 @@ mod tests {
         )
         .unwrap();
 
-        // Add a child container to parent (making parent non-leaf)
         let _child_container = ContainerRepository::create(
             &db,
             "universe-1".to_string(),
-            Some(parent.id.clone()),
+            Some(series.id.clone()),
             "novel".to_string(),
             "Child Novel".to_string(),
             None,
@@ -685,16 +706,54 @@ mod tests {
         )
         .unwrap();
 
-        // Try to create a story in the parent container - should fail with leaf protection
-        let story_input =
-            create_test_story_input("Chapter", StoryType::Chapter, Some(parent.id.clone()));
+        let episode_input =
+            create_test_story_input("Episode 1", StoryType::Episode, Some(series.id.clone()));
+        let episode = StoryRepository::create(&db, episode_input).unwrap();
+        assert_eq!(episode.container_id, Some(series.id.clone()));
+        assert_eq!(episode.story_type, StoryType::Episode);
 
-        let result = StoryRepository::create(&db, story_input);
-        assert!(result.is_err());
-        assert!(result
+        // Work (novel) refuses non-chapter stories with a readable reason
+        let novel = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "novel".to_string(),
+            "Test Novel".to_string(),
+            None,
+            1,
+        )
+        .unwrap();
+
+        let wrong_for_novel =
+            create_test_story_input("Scene 1", StoryType::Scene, Some(novel.id.clone()));
+        let novel_err = StoryRepository::create(&db, wrong_for_novel)
             .unwrap_err()
-            .to_string()
-            .contains("Cannot add story to a container that has child containers"));
+            .to_string();
+        assert!(novel_err.contains("Novel holds only chapters"));
+
+        // Work (screenplay) refuses non-scene stories and accepts scenes
+        let screenplay = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "screenplay".to_string(),
+            "Test Screenplay".to_string(),
+            None,
+            2,
+        )
+        .unwrap();
+
+        let wrong_for_screenplay =
+            create_test_story_input("Chapter 1", StoryType::Chapter, Some(screenplay.id.clone()));
+        let screenplay_err = StoryRepository::create(&db, wrong_for_screenplay)
+            .unwrap_err()
+            .to_string();
+        assert!(screenplay_err.contains("Screenplay holds only scenes"));
+
+        let scene_in_screenplay =
+            create_test_story_input("Scene 1", StoryType::Scene, Some(screenplay.id.clone()));
+        let created_scene = StoryRepository::create(&db, scene_in_screenplay).unwrap();
+        assert_eq!(created_scene.story_type, StoryType::Scene);
     }
 
     #[test]
@@ -721,6 +780,146 @@ mod tests {
         let story = StoryRepository::create(&db, story_input).unwrap();
         assert_eq!(story.container_id, Some(container.id));
         assert_eq!(story.title, "Chapter 1");
+    }
+
+    #[test]
+    fn test_omitted_story_type_defaults_to_work_part() {
+        use crate::repositories::container::ContainerRepository;
+        let (db, _temp_dir) = setup_test_db();
+
+        let screenplay = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "screenplay".to_string(),
+            "Pilot".to_string(),
+            None,
+            0,
+        )
+        .unwrap();
+
+        let mut input = create_test_story_input("Opening", StoryType::Chapter, Some(screenplay.id));
+        input.story_type = None;
+
+        let created = StoryRepository::create(&db, input).unwrap();
+        assert_eq!(created.story_type, StoryType::Scene);
+
+        let mut standalone_input = create_test_story_input("Standalone", StoryType::Scene, None);
+        standalone_input.story_type = None;
+        let standalone = StoryRepository::create(&db, standalone_input).unwrap();
+        assert_eq!(standalone.story_type, StoryType::Chapter);
+    }
+
+    #[test]
+    fn test_update_story_enforces_work_part_type() {
+        use crate::repositories::container::ContainerRepository;
+        let (db, _temp_dir) = setup_test_db();
+
+        let novel = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "novel".to_string(),
+            "My Novel".to_string(),
+            None,
+            0,
+        )
+        .unwrap();
+
+        let chapter = StoryRepository::create(
+            &db,
+            create_test_story_input("Chapter 1", StoryType::Chapter, Some(novel.id)),
+        )
+        .unwrap();
+
+        // Changing story_type to a non-matching type inside a work is refused
+        let rejected = StoryRepository::update(
+            &db,
+            &chapter.id,
+            UpdateStoryInput {
+                title: None,
+                description: None,
+                story_type: Some(StoryType::Scene),
+                status: None,
+                notes: None,
+                outline: None,
+                target_word_count: None,
+                order: None,
+                tags: None,
+                color: None,
+                favorite: None,
+                related_element_ids: None,
+                series_name: None,
+            },
+        );
+        assert!(rejected
+            .unwrap_err()
+            .to_string()
+            .contains("A story inside a Novel must be a chapter."));
+
+        // Keeping the matching work part type succeeds
+        let kept = StoryRepository::update(
+            &db,
+            &chapter.id,
+            UpdateStoryInput {
+                title: Some("Chapter One".to_string()),
+                description: None,
+                story_type: Some(StoryType::Chapter),
+                status: None,
+                notes: None,
+                outline: None,
+                target_word_count: None,
+                order: None,
+                tags: None,
+                color: None,
+                favorite: None,
+                related_element_ids: None,
+                series_name: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(kept.title, "Chapter One");
+        assert_eq!(kept.story_type, StoryType::Chapter);
+
+        // Changing story_type inside a grouping succeeds
+        let series = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "series".to_string(),
+            "My Series".to_string(),
+            None,
+            1,
+        )
+        .unwrap();
+
+        let episode = StoryRepository::create(
+            &db,
+            create_test_story_input("Ep 1", StoryType::Episode, Some(series.id)),
+        )
+        .unwrap();
+
+        let changed_in_grouping = StoryRepository::update(
+            &db,
+            &episode.id,
+            UpdateStoryInput {
+                title: None,
+                description: None,
+                story_type: Some(StoryType::ShortStory),
+                status: None,
+                notes: None,
+                outline: None,
+                target_word_count: None,
+                order: None,
+                tags: None,
+                color: None,
+                favorite: None,
+                related_element_ids: None,
+                series_name: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(changed_in_grouping.story_type, StoryType::ShortStory);
     }
 
     #[test]

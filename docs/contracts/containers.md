@@ -25,6 +25,22 @@ Reason: Container kinds were previously repeated as literals across the backend 
 Kind: functional
 Proof: Tests named `container_kinds_001_*` in `src-tauri/tests/contract/containers.rs`.
 
+### CONTAINER-KINDS-002 A work accepts only its part; anything else is refused with a reason the author can read
+
+A work (`novel`: `chapter`; `screenplay`: `scene`) accepts only stories of its part type. Creating a child container inside a work, creating a story of another type inside a work, changing a story inside a work to another type, or changing a container's kind to a work whose existing children violate that rule is refused with a readable error message.
+
+Reason: Treating a work as one cohesive document lets the app offer a single focused add action ("Add chapter" / "Add scene") and excludes invalid nesting such as a novel inside a novel without special-case rules.
+Kind: functional
+Proof: Tests named `container_kinds_002_*` in `src-tauri/tests/contract/containers.rs`.
+
+### CONTAINER-KINDS-003 A grouping accepts containers of any kind and stories of any type, together
+
+A grouping (`series`, `collection`) accepts child containers of any defined kind (subject to the nesting depth limit) and stories of any story type at the same time, in either order of creation. Leaf protection ("containers or stories, never both") no longer blocks groupings.
+
+Reason: Authors group works, standalone stories, and nested groupings however fits their body of work; the old Git-era leaf-protection rule no longer has a technical basis under Database-Only Versioning.
+Kind: functional
+Proof: Tests named `container_kinds_003_*` in `src-tauri/tests/contract/containers.rs`.
+
 ## Decisions
 
 - [Stories inside containers design record](../design/stories-in-containers.md)

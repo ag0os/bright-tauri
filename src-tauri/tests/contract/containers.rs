@@ -2,9 +2,11 @@
 
 use bright_tauri_lib::db::Database;
 use bright_tauri_lib::models::{
-    ContainerKindCategory, CreateContainerInput, StoryType, UpdateContainerInput,
+    ContainerKindCategory, CreateContainerInput, CreateStoryInput, StoryType, UpdateContainerInput,
+    UpdateStoryInput,
 };
-use bright_tauri_lib::services::container_service;
+use bright_tauri_lib::repositories::{ContainerRepository, StoryRepository};
+use bright_tauri_lib::services::{container_service, story_service};
 use rusqlite::params;
 use tempfile::TempDir;
 
@@ -140,5 +142,246 @@ fn container_kinds_001_backend_accepts_only_defined_kinds_on_create_and_update()
             updated.is_err(),
             "undefined kind '{invalid_kind}' must be rejected on update"
         );
+    }
+}
+
+fn make_story_input(
+    title: &str,
+    story_type: Option<StoryType>,
+    container_id: Option<String>,
+) -> CreateStoryInput {
+    CreateStoryInput {
+        universe_id: "universe-1".to_string(),
+        title: title.to_string(),
+        description: Some("Draft".to_string()),
+        story_type,
+        notes: None,
+        outline: None,
+        target_word_count: None,
+        tags: None,
+        color: None,
+        series_name: None,
+        container_id,
+        variation_type: None,
+        parent_variation_id: None,
+    }
+}
+
+#[test]
+fn container_kinds_002_work_accepts_only_its_part_and_refuses_anything_else() {
+    let (db, _temp_dir) = setup_test_db();
+
+    let novel = container_service::create_container(
+        &db,
+        CreateContainerInput {
+            universe_id: "universe-1".to_string(),
+            parent_container_id: None,
+            container_type: "novel".to_string(),
+            title: "The Sea Wall".to_string(),
+            description: None,
+            order: None,
+        },
+    )
+    .unwrap();
+
+    let screenplay = container_service::create_container(
+        &db,
+        CreateContainerInput {
+            universe_id: "universe-1".to_string(),
+            parent_container_id: None,
+            container_type: "screenplay".to_string(),
+            title: "Low Tide".to_string(),
+            description: None,
+            order: None,
+        },
+    )
+    .unwrap();
+
+    // Novel accepts chapter and refuses other story types and child containers
+    let chapter = story_service::create_story(
+        &db,
+        make_story_input(
+            "Chapter 1",
+            Some(StoryType::Chapter),
+            Some(novel.id.clone()),
+        ),
+    )
+    .unwrap();
+    assert_eq!(chapter.story_type, StoryType::Chapter);
+
+    let wrong_story_in_novel = story_service::create_story(
+        &db,
+        make_story_input("Scene 1", Some(StoryType::Scene), Some(novel.id.clone())),
+    )
+    .unwrap_err();
+    assert!(wrong_story_in_novel.contains("Novel holds only chapters"));
+
+    let child_container_in_novel = container_service::create_container(
+        &db,
+        CreateContainerInput {
+            universe_id: "universe-1".to_string(),
+            parent_container_id: Some(novel.id.clone()),
+            container_type: "novel".to_string(),
+            title: "Inner Novel".to_string(),
+            description: None,
+            order: None,
+        },
+    )
+    .unwrap_err();
+    assert!(child_container_in_novel.contains("Novel holds only chapters"));
+
+    // Changing a story inside a work to another type is refused
+    let wrong_update = StoryRepository::update(
+        &db,
+        &chapter.id,
+        UpdateStoryInput {
+            title: None,
+            description: None,
+            story_type: Some(StoryType::ShortStory),
+            status: None,
+            notes: None,
+            outline: None,
+            target_word_count: None,
+            order: None,
+            tags: None,
+            color: None,
+            favorite: None,
+            related_element_ids: None,
+            series_name: None,
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(wrong_update.contains("story inside a Novel must be a chapter"));
+
+    // Screenplay accepts scene (including when story_type is omitted) and refuses chapters and containers
+    let scene = story_service::create_story(
+        &db,
+        make_story_input("Opening", None, Some(screenplay.id.clone())),
+    )
+    .unwrap();
+    assert_eq!(scene.story_type, StoryType::Scene);
+
+    let chapter_in_screenplay = story_service::create_story(
+        &db,
+        make_story_input(
+            "Wrong Part",
+            Some(StoryType::Chapter),
+            Some(screenplay.id.clone()),
+        ),
+    )
+    .unwrap_err();
+    assert!(chapter_in_screenplay.contains("Screenplay holds only scenes"));
+
+    let container_in_screenplay = container_service::create_container(
+        &db,
+        CreateContainerInput {
+            universe_id: "universe-1".to_string(),
+            parent_container_id: Some(screenplay.id.clone()),
+            container_type: "collection".to_string(),
+            title: "Inner Collection".to_string(),
+            description: None,
+            order: None,
+        },
+    )
+    .unwrap_err();
+    assert!(container_in_screenplay.contains("Screenplay holds only scenes"));
+
+    // Changing a work with chapters to screenplay is refused
+    let kind_mismatch = container_service::update_container(
+        &db,
+        &novel.id,
+        UpdateContainerInput {
+            title: None,
+            description: None,
+            container_type: Some("screenplay".to_string()),
+            order: None,
+        },
+    )
+    .unwrap_err();
+    assert!(kind_mismatch.contains("Cannot change to Screenplay"));
+}
+
+#[test]
+fn container_kinds_003_grouping_accepts_any_containers_and_stories_together() {
+    let (db, _temp_dir) = setup_test_db();
+
+    for grouping_kind in ["series", "collection"] {
+        let grouping = container_service::create_container(
+            &db,
+            CreateContainerInput {
+                universe_id: "universe-1".to_string(),
+                parent_container_id: None,
+                container_type: grouping_kind.to_string(),
+                title: format!("My {grouping_kind}"),
+                description: None,
+                order: None,
+            },
+        )
+        .unwrap();
+
+        // Add containers of every defined kind inside the grouping
+        for child_kind in ["novel", "screenplay", "series", "collection"] {
+            let child = container_service::create_container(
+                &db,
+                CreateContainerInput {
+                    universe_id: "universe-1".to_string(),
+                    parent_container_id: Some(grouping.id.clone()),
+                    container_type: child_kind.to_string(),
+                    title: format!("Child {child_kind}"),
+                    description: None,
+                    order: None,
+                },
+            );
+            assert!(
+                child.is_ok(),
+                "{grouping_kind} must accept child container of kind '{child_kind}'"
+            );
+        }
+
+        // Add stories of every story type alongside those child containers
+        let all_story_types = [
+            StoryType::Chapter,
+            StoryType::ShortStory,
+            StoryType::Scene,
+            StoryType::Episode,
+            StoryType::Poem,
+            StoryType::Outline,
+            StoryType::Treatment,
+            StoryType::Script,
+        ];
+        for (index, story_type) in all_story_types.iter().enumerate() {
+            let story = story_service::create_story(
+                &db,
+                make_story_input(
+                    &format!("Story {index}"),
+                    Some(story_type.clone()),
+                    Some(grouping.id.clone()),
+                ),
+            );
+            assert!(
+                story.is_ok(),
+                "{grouping_kind} must accept story of type '{story_type:?}' alongside containers"
+            );
+        }
+
+        // And adding another container after stories already exist still succeeds
+        let later_container = container_service::create_container(
+            &db,
+            CreateContainerInput {
+                universe_id: "universe-1".to_string(),
+                parent_container_id: Some(grouping.id.clone()),
+                container_type: "novel".to_string(),
+                title: "Later Book".to_string(),
+                description: None,
+                order: None,
+            },
+        );
+        assert!(later_container.is_ok());
+
+        let child_containers = ContainerRepository::list_children(&db, &grouping.id).unwrap();
+        let child_stories = StoryRepository::list_by_container(&db, &grouping.id).unwrap();
+        assert_eq!(child_containers.len(), 5);
+        assert_eq!(child_stories.len(), all_story_types.len());
     }
 }

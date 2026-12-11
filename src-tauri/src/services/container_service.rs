@@ -1,22 +1,60 @@
 use crate::db::Database;
 use crate::models::{
     container_kinds, find_container_kind, valid_container_kind_list, Container, ContainerKind,
-    CreateContainerInput, UpdateContainerInput,
+    ContainerKindCategory, CreateContainerInput, UpdateContainerInput,
 };
-use crate::repositories::ContainerRepository;
+use crate::repositories::{ContainerRepository, StoryRepository};
 
 /// Return all container kind definitions from the single bundled source.
 pub fn list_container_kinds() -> Vec<ContainerKind> {
     container_kinds().to_vec()
 }
 
-fn validate_container_kind(kind: &str) -> Result<(), String> {
-    if find_container_kind(kind).is_none() {
-        return Err(format!(
+fn validate_container_kind(kind: &str) -> Result<&'static ContainerKind, String> {
+    find_container_kind(kind).ok_or_else(|| {
+        format!(
             "Invalid container type: {kind}. Must be one of: {}",
             valid_container_kind_list()
+        )
+    })
+}
+
+fn validate_kind_change_for_children(
+    db: &Database,
+    container_id: &str,
+    target_kind: &ContainerKind,
+) -> Result<(), String> {
+    if target_kind.category != ContainerKindCategory::Work {
+        return Ok(());
+    }
+
+    let parts = target_kind
+        .part_plural_label
+        .as_deref()
+        .unwrap_or("its parts")
+        .to_lowercase();
+
+    let child_containers =
+        ContainerRepository::list_children(db, container_id).map_err(|e| e.to_string())?;
+    if !child_containers.is_empty() {
+        return Err(format!(
+            "Cannot change to {} because this container holds child containers. A {} holds only {}.",
+            target_kind.label, target_kind.label, parts
         ));
     }
+
+    let child_stories =
+        StoryRepository::list_by_container(db, container_id).map_err(|e| e.to_string())?;
+    if child_stories
+        .iter()
+        .any(|story| Some(story.story_type.clone()) != target_kind.part_story_type)
+    {
+        return Err(format!(
+            "Cannot change to {} because this container holds stories other than {}. A {} holds only {}.",
+            target_kind.label, parts, target_kind.label, parts
+        ));
+    }
+
     Ok(())
 }
 
@@ -51,7 +89,8 @@ pub fn update_container(
     input: UpdateContainerInput,
 ) -> Result<Container, String> {
     if let Some(ref container_type) = input.container_type {
-        validate_container_kind(container_type)?;
+        let target_kind = validate_container_kind(container_type)?;
+        validate_kind_change_for_children(db, id, target_kind)?;
     }
 
     ContainerRepository::update(
@@ -201,5 +240,118 @@ mod tests {
 
         let stored = ContainerRepository::find_by_id(&db, &created.id).unwrap();
         assert_eq!(stored.container_type, "screenplay");
+    }
+
+    #[test]
+    fn test_update_container_refuses_incompatible_kind_changes() {
+        use crate::models::{CreateStoryInput, StoryType};
+
+        let (db, _temp_dir) = setup_test_db();
+
+        // Series with a child novel cannot become a work
+        let series = create_container(&db, make_create_input("series", "My Series")).unwrap();
+        create_container(
+            &db,
+            CreateContainerInput {
+                universe_id: "universe-1".to_string(),
+                parent_container_id: Some(series.id.clone()),
+                container_type: "novel".to_string(),
+                title: "Book 1".to_string(),
+                description: None,
+                order: None,
+            },
+        )
+        .unwrap();
+
+        let to_novel = update_container(
+            &db,
+            &series.id,
+            UpdateContainerInput {
+                title: None,
+                description: None,
+                container_type: Some("novel".to_string()),
+                order: None,
+            },
+        );
+        assert!(to_novel
+            .unwrap_err()
+            .contains("Cannot change to Novel because this container holds child containers"));
+
+        // Changing a series with child containers to another grouping succeeds
+        let to_collection = update_container(
+            &db,
+            &series.id,
+            UpdateContainerInput {
+                title: None,
+                description: None,
+                container_type: Some("collection".to_string()),
+                order: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(to_collection.container_type, "collection");
+
+        // Novel with a chapter cannot become a screenplay, but can become a series
+        let novel = create_container(&db, make_create_input("novel", "My Novel")).unwrap();
+        StoryRepository::create(
+            &db,
+            CreateStoryInput {
+                universe_id: "universe-1".to_string(),
+                title: "Chapter 1".to_string(),
+                description: Some("First chapter".to_string()),
+                story_type: Some(StoryType::Chapter),
+                notes: None,
+                outline: None,
+                target_word_count: None,
+                tags: None,
+                color: None,
+                series_name: None,
+                container_id: Some(novel.id.clone()),
+                variation_type: None,
+                parent_variation_id: None,
+            },
+        )
+        .unwrap();
+
+        let novel_to_screenplay = update_container(
+            &db,
+            &novel.id,
+            UpdateContainerInput {
+                title: None,
+                description: None,
+                container_type: Some("screenplay".to_string()),
+                order: None,
+            },
+        );
+        assert!(novel_to_screenplay.unwrap_err().contains(
+            "Cannot change to Screenplay because this container holds stories other than scenes"
+        ));
+
+        let novel_to_series = update_container(
+            &db,
+            &novel.id,
+            UpdateContainerInput {
+                title: None,
+                description: None,
+                container_type: Some("series".to_string()),
+                order: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(novel_to_series.container_type, "series");
+
+        // Series holding only chapters can become a novel
+        let series_to_novel = update_container(
+            &db,
+            &novel.id,
+            UpdateContainerInput {
+                title: None,
+                description: None,
+                container_type: Some("novel".to_string()),
+                order: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(series_to_novel.container_type, "novel");
     }
 }

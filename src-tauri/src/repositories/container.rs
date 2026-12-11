@@ -1,5 +1,5 @@
 use crate::db::Database;
-use crate::models::{Container, MAX_NESTING_DEPTH};
+use crate::models::{find_container_kind, Container, ContainerKindCategory, MAX_NESTING_DEPTH};
 use chrono::Utc;
 use rusqlite::{params, Result};
 use uuid::Uuid;
@@ -7,11 +7,11 @@ use uuid::Uuid;
 pub struct ContainerRepository;
 
 impl ContainerRepository {
-    /// Create a new Container with leaf protection validation
+    /// Create a new Container, enforcing work containment rules and nesting depth
     ///
-    /// If parent_container_id is provided, this method validates that the parent
-    /// container doesn't have any stories (leaf protection). A container can contain
-    /// either child containers OR stories, but not both.
+    /// If parent_container_id is provided, works (such as novel or screenplay) reject
+    /// child containers because they hold only their parts, while groupings (such as
+    /// series or collection) accept child containers alongside stories.
     pub fn create(
         db: &Database,
         universe_id: String,
@@ -24,14 +24,21 @@ impl ContainerRepository {
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
 
-        // Leaf Protection: Check if parent container has stories
+        // Work containment check: works hold only their parts, never child containers.
         if let Some(ref parent_id) = parent_container_id {
-            let story_count = Self::get_story_count(db, parent_id)?;
-            if story_count > 0 {
-                return Err(rusqlite::Error::InvalidParameterName(
-                    "Cannot add child container to a container that already has stories"
-                        .to_string(),
-                ));
+            let parent = Self::find_by_id(db, parent_id)?;
+            if let Some(parent_kind) = find_container_kind(&parent.container_type) {
+                if parent_kind.category == ContainerKindCategory::Work {
+                    let parts = parent_kind
+                        .part_plural_label
+                        .as_deref()
+                        .unwrap_or("its parts")
+                        .to_lowercase();
+                    return Err(rusqlite::Error::InvalidParameterName(format!(
+                        "A {} holds only {}, not child containers.",
+                        parent_kind.label, parts
+                    )));
+                }
             }
         }
 
@@ -322,20 +329,6 @@ impl ContainerRepository {
         Ok(())
     }
 
-    /// Get the count of stories in a container (used for leaf protection)
-    fn get_story_count(db: &Database, container_id: &str) -> Result<i32> {
-        let conn = db.connection();
-        let conn = conn.lock().unwrap();
-
-        let count: i32 = conn.query_row(
-            "SELECT COUNT(*) FROM stories WHERE container_id = ?1",
-            params![container_id],
-            |row| row.get(0),
-        )?;
-
-        Ok(count)
-    }
-
     /// Calculate the depth of a container in the hierarchy by walking up the parent chain
     /// Returns 0 for root containers (no parent), 1 for direct children of root, etc.
     fn calculate_depth(db: &Database, parent_container_id: Option<&str>) -> Result<u32> {
@@ -470,10 +463,11 @@ mod tests {
 
     #[test]
     fn test_leaf_protection_blocks_child_container() {
+        // Rewritten pin (CONTAINER-KINDS-002 / CONTAINER-KINDS-003):
+        // Works refuse child containers; groupings with existing stories accept them.
         let (db, _temp_dir) = setup_test_db();
 
-        // Create parent container
-        let parent = ContainerRepository::create(
+        let novel = ContainerRepository::create(
             &db,
             "universe-1".to_string(),
             None,
@@ -484,66 +478,131 @@ mod tests {
         )
         .unwrap();
 
-        // Add a story to the parent container
-        db.execute(
-            "INSERT INTO stories (id, universe_id, container_id, title, last_edited_at, variation_group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            params!["story-1", "universe-1", &parent.id, "Chapter 1", "2024-01-01T00:00:00Z", "vg-1", "2024-01-01T00:00:00Z", "2024-01-01T00:00:00Z"],
+        let screenplay = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "screenplay".to_string(),
+            "My Screenplay".to_string(),
+            None,
+            2,
         )
         .unwrap();
 
-        // Try to create a child container - should fail with leaf protection
-        let result = ContainerRepository::create(
+        let novel_child = ContainerRepository::create(
             &db,
             "universe-1".to_string(),
-            Some(parent.id.clone()),
-            "chapter".to_string(),
-            "Child Container".to_string(),
+            Some(novel.id.clone()),
+            "novel".to_string(),
+            "Nested Novel".to_string(),
             None,
             1,
         );
-
-        assert!(result.is_err());
-        match result {
+        match novel_child {
             Err(rusqlite::Error::InvalidParameterName(msg)) => {
-                assert!(msg.contains(
-                    "Cannot add child container to a container that already has stories"
-                ));
+                assert!(msg.contains("Novel holds only chapters"));
             }
-            _ => panic!("Expected InvalidParameterName error"),
+            _ => panic!("Expected InvalidParameterName error for child container in novel"),
         }
+
+        let screenplay_child = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            Some(screenplay.id.clone()),
+            "series".to_string(),
+            "Nested Series".to_string(),
+            None,
+            1,
+        );
+        match screenplay_child {
+            Err(rusqlite::Error::InvalidParameterName(msg)) => {
+                assert!(msg.contains("Screenplay holds only scenes"));
+            }
+            _ => panic!("Expected InvalidParameterName error for child container in screenplay"),
+        }
+
+        // Grouping with existing stories accepts a child container (leaf protection dropped)
+        let series = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "series".to_string(),
+            "My Series".to_string(),
+            None,
+            3,
+        )
+        .unwrap();
+
+        db.execute(
+            "INSERT INTO stories (id, universe_id, container_id, title, story_type, last_edited_at, variation_group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params!["story-1", "universe-1", &series.id, "Episode 1", "episode", "2024-01-01T00:00:00Z", "vg-1", "2024-01-01T00:00:00Z", "2024-01-01T00:00:00Z"],
+        )
+        .unwrap();
+
+        let child_in_series = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            Some(series.id.clone()),
+            "novel".to_string(),
+            "Book 1".to_string(),
+            None,
+            1,
+        )
+        .unwrap();
+        assert_eq!(child_in_series.parent_container_id, Some(series.id));
     }
 
     #[test]
     fn test_add_child_to_empty_container_allowed() {
         let (db, _temp_dir) = setup_test_db();
 
-        // Create parent container (empty, no stories)
-        let parent = ContainerRepository::create(
+        // Empty grouping accepts a child container
+        let series = ContainerRepository::create(
             &db,
             "universe-1".to_string(),
             None,
-            "novel".to_string(),
-            "My Novel".to_string(),
+            "series".to_string(),
+            "My Series".to_string(),
             None,
             1,
         )
         .unwrap();
 
-        // Should be able to add child container to empty parent
-        let result = ContainerRepository::create(
+        let child = ContainerRepository::create(
             &db,
             "universe-1".to_string(),
-            Some(parent.id.clone()),
-            "chapter".to_string(),
-            "Child Container".to_string(),
+            Some(series.id.clone()),
+            "novel".to_string(),
+            "Book 1".to_string(),
+            None,
+            1,
+        )
+        .unwrap();
+        assert_eq!(child.parent_container_id, Some(series.id));
+        assert_eq!(child.title, "Book 1");
+
+        // Empty work still refuses a child container
+        let novel = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "novel".to_string(),
+            "Standalone Novel".to_string(),
+            None,
+            2,
+        )
+        .unwrap();
+
+        let child_in_work = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            Some(novel.id),
+            "novel".to_string(),
+            "Nested".to_string(),
             None,
             1,
         );
-
-        assert!(result.is_ok());
-        let child = result.unwrap();
-        assert_eq!(child.parent_container_id, Some(parent.id));
-        assert_eq!(child.title, "Child Container");
+        assert!(child_in_work.is_err());
     }
 
     #[test]
@@ -879,7 +938,7 @@ mod tests {
                 &db,
                 "universe-1".to_string(),
                 current_parent.clone(),
-                "container".to_string(),
+                "collection".to_string(),
                 format!("Level {i}"),
                 None,
                 1,
@@ -898,7 +957,7 @@ mod tests {
             &db,
             "universe-1".to_string(),
             current_parent,
-            "container".to_string(),
+            "collection".to_string(),
             format!("Level {MAX_NESTING_DEPTH}"),
             None,
             1,
