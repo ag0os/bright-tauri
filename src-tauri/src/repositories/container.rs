@@ -212,31 +212,51 @@ impl ContainerRepository {
         Ok(containers)
     }
 
-    /// Reorder children by updating their order fields
-    pub fn reorder_children(
-        db: &Database,
-        parent_id: &str,
-        container_ids: Vec<String>,
-    ) -> Result<()> {
+    /// Reorder children (containers and/or stories) by updating their order fields in one transaction
+    pub fn reorder_children(db: &Database, parent_id: &str, child_ids: Vec<String>) -> Result<()> {
         let conn = db.connection();
         let mut conn = conn.lock().unwrap();
 
         // Start transaction using Rust's transaction API
         let tx = conn.transaction()?;
 
-        // Validate that all container_ids belong to the parent
-        for container_id in &container_ids {
-            let parent_check: Result<Option<String>, _> = tx.query_row(
+        let mut container_ids = Vec::new();
+        let mut story_ids = Vec::new();
+
+        // Validate that every child ID belongs to parent_id (as a child container or child story)
+        for child_id in &child_ids {
+            let container_parent: Result<Option<String>, _> = tx.query_row(
                 "SELECT parent_container_id FROM containers WHERE id = ?1",
-                params![container_id],
+                params![child_id],
                 |row| row.get(0),
             );
 
-            match parent_check {
-                Ok(Some(pid)) if pid == parent_id => {}
+            match container_parent {
+                Ok(Some(pid)) if pid == parent_id => {
+                    container_ids.push(child_id.as_str());
+                }
                 Ok(Some(_)) | Ok(None) => {
                     // Transaction will automatically rollback on Drop
                     return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
+                Err(rusqlite::Error::QueryReturnedNoRows) => {
+                    let story_parent: Result<Option<String>, _> = tx.query_row(
+                        "SELECT container_id FROM stories WHERE id = ?1",
+                        params![child_id],
+                        |row| row.get(0),
+                    );
+
+                    match story_parent {
+                        Ok(Some(cid)) if cid == parent_id => {
+                            story_ids.push(child_id.as_str());
+                        }
+                        Ok(Some(_)) | Ok(None) => {
+                            return Err(rusqlite::Error::QueryReturnedNoRows);
+                        }
+                        Err(e) => {
+                            return Err(e);
+                        }
+                    }
                 }
                 Err(e) => {
                     // Transaction will automatically rollback on Drop
@@ -245,7 +265,7 @@ impl ContainerRepository {
             }
         }
 
-        // Update order for each container
+        // Update order sequentially for child containers
         for (index, container_id) in container_ids.iter().enumerate() {
             tx.execute(
                 "UPDATE containers SET \"order\" = ?1 WHERE id = ?2",
@@ -253,10 +273,30 @@ impl ContainerRepository {
             )?;
         }
 
+        // Update order sequentially for child stories
+        for (index, story_id) in story_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE stories SET \"order\" = ?1 WHERE id = ?2",
+                params![index as i32, story_id],
+            )?;
+        }
+
         // Commit transaction (automatic rollback on Drop if this is not reached)
         tx.commit()?;
 
         Ok(())
+    }
+
+    /// Return the next sequential order value for a child container of `parent_id`
+    pub fn next_child_order(db: &Database, parent_id: &str) -> Result<i32> {
+        let conn = db.connection();
+        let conn = conn.lock().unwrap();
+
+        conn.query_row(
+            "SELECT COALESCE(MAX(\"order\"), -1) + 1 FROM containers WHERE parent_container_id = ?1",
+            params![parent_id],
+            |row| row.get(0),
+        )
     }
 
     /// Update a Container
@@ -1154,7 +1194,10 @@ mod tests {
     }
 
     #[test]
-    fn test_reorder_children_fails_for_stories() {
+    fn test_reorder_children_reorders_stories() {
+        // Rewritten pin (CONTAINER-VIEW-003): reordering stories inside a container succeeds and persists.
+        use crate::repositories::StoryRepository;
+
         let (db, _temp_dir) = setup_test_db();
 
         let parent = ContainerRepository::create(
@@ -1200,12 +1243,291 @@ mod tests {
         )
         .unwrap();
 
-        let result = ContainerRepository::reorder_children(
+        ContainerRepository::reorder_children(
             &db,
             &parent.id,
             vec!["story-2".to_string(), "story-1".to_string()],
+        )
+        .unwrap();
+
+        let stories = StoryRepository::list_by_container(&db, &parent.id).unwrap();
+        assert_eq!(stories.len(), 2);
+        assert_eq!(stories[0].id, "story-2");
+        assert_eq!(stories[0].order, Some(0));
+        assert_eq!(stories[1].id, "story-1");
+        assert_eq!(stories[1].order, Some(1));
+    }
+
+    #[test]
+    fn test_reorder_children_reorders_mixed_containers_and_stories() {
+        use crate::repositories::StoryRepository;
+
+        let (db, _temp_dir) = setup_test_db();
+
+        let series = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "series".to_string(),
+            "My Series".to_string(),
+            None,
+            0,
+        )
+        .unwrap();
+
+        let book1 = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            Some(series.id.clone()),
+            "novel".to_string(),
+            "Book 1".to_string(),
+            None,
+            0,
+        )
+        .unwrap();
+
+        let book2 = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            Some(series.id.clone()),
+            "novel".to_string(),
+            "Book 2".to_string(),
+            None,
+            1,
+        )
+        .unwrap();
+
+        db.execute(
+            "INSERT INTO stories (id, universe_id, container_id, title, story_type, \"order\", last_edited_at, variation_group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                "ep-1",
+                "universe-1",
+                &series.id,
+                "Episode 1",
+                "episode",
+                0,
+                "2024-01-01T00:00:00Z",
+                "vg-1",
+                "2024-01-01T00:00:00Z",
+                "2024-01-01T00:00:00Z"
+            ],
+        )
+        .unwrap();
+
+        db.execute(
+            "INSERT INTO stories (id, universe_id, container_id, title, story_type, \"order\", last_edited_at, variation_group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                "ep-2",
+                "universe-1",
+                &series.id,
+                "Episode 2",
+                "episode",
+                1,
+                "2024-01-01T00:00:00Z",
+                "vg-2",
+                "2024-01-01T00:00:00Z",
+                "2024-01-01T00:00:00Z"
+            ],
+        )
+        .unwrap();
+
+        ContainerRepository::reorder_children(
+            &db,
+            &series.id,
+            vec![
+                book2.id.clone(),
+                book1.id.clone(),
+                "ep-2".to_string(),
+                "ep-1".to_string(),
+            ],
+        )
+        .unwrap();
+
+        let containers = ContainerRepository::list_children(&db, &series.id).unwrap();
+        assert_eq!(containers[0].id, book2.id);
+        assert_eq!(containers[0].order, 0);
+        assert_eq!(containers[1].id, book1.id);
+        assert_eq!(containers[1].order, 1);
+
+        let stories = StoryRepository::list_by_container(&db, &series.id).unwrap();
+        assert_eq!(stories[0].id, "ep-2");
+        assert_eq!(stories[0].order, Some(0));
+        assert_eq!(stories[1].id, "ep-1");
+        assert_eq!(stories[1].order, Some(1));
+    }
+
+    #[test]
+    fn test_reorder_children_rejects_foreign_or_unknown_ids_and_rolls_back() {
+        let (db, _temp_dir) = setup_test_db();
+
+        let parent_a = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "series".to_string(),
+            "Series A".to_string(),
+            None,
+            0,
+        )
+        .unwrap();
+
+        let parent_b = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "series".to_string(),
+            "Series B".to_string(),
+            None,
+            1,
+        )
+        .unwrap();
+
+        let child_a = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            Some(parent_a.id.clone()),
+            "novel".to_string(),
+            "Book A".to_string(),
+            None,
+            0,
+        )
+        .unwrap();
+
+        let child_b = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            Some(parent_b.id.clone()),
+            "novel".to_string(),
+            "Book B".to_string(),
+            None,
+            0,
+        )
+        .unwrap();
+
+        db.execute(
+            "INSERT INTO stories (id, universe_id, container_id, title, \"order\", last_edited_at, variation_group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                "story-b",
+                "universe-1",
+                &parent_b.id,
+                "Story B",
+                0,
+                "2024-01-01T00:00:00Z",
+                "vg-b",
+                "2024-01-01T00:00:00Z",
+                "2024-01-01T00:00:00Z"
+            ],
+        )
+        .unwrap();
+
+        db.execute(
+            "INSERT INTO stories (id, universe_id, container_id, title, \"order\", last_edited_at, variation_group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                "standalone-story",
+                "universe-1",
+                Option::<String>::None,
+                "Standalone",
+                0,
+                "2024-01-01T00:00:00Z",
+                "vg-s",
+                "2024-01-01T00:00:00Z",
+                "2024-01-01T00:00:00Z"
+            ],
+        )
+        .unwrap();
+
+        // Child container from another parent is rejected
+        let foreign_container = ContainerRepository::reorder_children(
+            &db,
+            &parent_a.id,
+            vec![child_b.id.clone(), child_a.id.clone()],
+        );
+        assert!(matches!(
+            foreign_container,
+            Err(rusqlite::Error::QueryReturnedNoRows)
+        ));
+
+        // Root container (no parent) is rejected
+        let root_container =
+            ContainerRepository::reorder_children(&db, &parent_a.id, vec![parent_b.id.clone()]);
+        assert!(matches!(
+            root_container,
+            Err(rusqlite::Error::QueryReturnedNoRows)
+        ));
+
+        // Story from another parent is rejected
+        let foreign_story =
+            ContainerRepository::reorder_children(&db, &parent_a.id, vec!["story-b".to_string()]);
+        assert!(matches!(
+            foreign_story,
+            Err(rusqlite::Error::QueryReturnedNoRows)
+        ));
+
+        // Standalone story is rejected
+        let standalone_story = ContainerRepository::reorder_children(
+            &db,
+            &parent_a.id,
+            vec!["standalone-story".to_string()],
+        );
+        assert!(matches!(
+            standalone_story,
+            Err(rusqlite::Error::QueryReturnedNoRows)
+        ));
+
+        // Nonexistent ID is rejected
+        let missing =
+            ContainerRepository::reorder_children(&db, &parent_a.id, vec!["missing".to_string()]);
+        assert!(matches!(missing, Err(rusqlite::Error::QueryReturnedNoRows)));
+    }
+
+    #[test]
+    fn test_next_child_order_increments_from_existing_children() {
+        let (db, _temp_dir) = setup_test_db();
+
+        let series = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "series".to_string(),
+            "Series".to_string(),
+            None,
+            0,
+        )
+        .unwrap();
+
+        assert_eq!(
+            ContainerRepository::next_child_order(&db, &series.id).unwrap(),
+            0
         );
 
-        assert!(matches!(result, Err(rusqlite::Error::QueryReturnedNoRows)));
+        ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            Some(series.id.clone()),
+            "novel".to_string(),
+            "Book 1".to_string(),
+            None,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            ContainerRepository::next_child_order(&db, &series.id).unwrap(),
+            1
+        );
+
+        ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            Some(series.id.clone()),
+            "novel".to_string(),
+            "Book 2".to_string(),
+            None,
+            5,
+        )
+        .unwrap();
+        assert_eq!(
+            ContainerRepository::next_child_order(&db, &series.id).unwrap(),
+            6
+        );
     }
 }

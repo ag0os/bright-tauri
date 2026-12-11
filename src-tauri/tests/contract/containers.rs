@@ -385,3 +385,154 @@ fn container_kinds_003_grouping_accepts_any_containers_and_stories_together() {
         assert_eq!(child_stories.len(), all_story_types.len());
     }
 }
+
+#[test]
+fn container_view_003_reordering_containers_and_stories_persists_across_restart() {
+    let temp_dir = TempDir::new().unwrap();
+    let db_path = temp_dir.path().join("restart.db");
+
+    let (novel_id, ch1_id, ch2_id, series_id, book1_id, book2_id, ep1_id, ep2_id) = {
+        let db = Database::new(db_path.clone()).unwrap();
+        {
+            let conn = db.connection();
+            let conn = conn.lock().unwrap();
+            bright_tauri_lib::db::migrations::run_migrations(&conn).unwrap();
+        }
+        db.execute(
+            "INSERT INTO universes (id, name, description, created_at, updated_at, status)
+             VALUES (?, ?, ?, ?, ?, ?)",
+            params![
+                "universe-1",
+                "Harbor Towns",
+                "Coastal stories",
+                "2026-01-20T10:00:00Z",
+                "2026-01-20T10:00:00Z",
+                "active"
+            ],
+        )
+        .unwrap();
+
+        // Work with two chapters
+        let novel = container_service::create_container(
+            &db,
+            CreateContainerInput {
+                universe_id: "universe-1".to_string(),
+                parent_container_id: None,
+                container_type: "novel".to_string(),
+                title: "The Sea Wall".to_string(),
+                description: None,
+                order: None,
+            },
+        )
+        .unwrap();
+        let ch1 = story_service::create_story(
+            &db,
+            make_story_input(
+                "Chapter 1",
+                Some(StoryType::Chapter),
+                Some(novel.id.clone()),
+            ),
+        )
+        .unwrap();
+        let ch2 = story_service::create_story(
+            &db,
+            make_story_input(
+                "Chapter 2",
+                Some(StoryType::Chapter),
+                Some(novel.id.clone()),
+            ),
+        )
+        .unwrap();
+        ContainerRepository::reorder_children(&db, &novel.id, vec![ch2.id.clone(), ch1.id.clone()])
+            .unwrap();
+
+        // Grouping with two child containers and two child stories
+        let series = container_service::create_container(
+            &db,
+            CreateContainerInput {
+                universe_id: "universe-1".to_string(),
+                parent_container_id: None,
+                container_type: "series".to_string(),
+                title: "The Tides".to_string(),
+                description: None,
+                order: None,
+            },
+        )
+        .unwrap();
+        let book1 = container_service::create_container(
+            &db,
+            CreateContainerInput {
+                universe_id: "universe-1".to_string(),
+                parent_container_id: Some(series.id.clone()),
+                container_type: "novel".to_string(),
+                title: "Book 1".to_string(),
+                description: None,
+                order: None,
+            },
+        )
+        .unwrap();
+        let book2 = container_service::create_container(
+            &db,
+            CreateContainerInput {
+                universe_id: "universe-1".to_string(),
+                parent_container_id: Some(series.id.clone()),
+                container_type: "novel".to_string(),
+                title: "Book 2".to_string(),
+                description: None,
+                order: None,
+            },
+        )
+        .unwrap();
+        let ep1 = story_service::create_story(
+            &db,
+            make_story_input(
+                "Episode 1",
+                Some(StoryType::Episode),
+                Some(series.id.clone()),
+            ),
+        )
+        .unwrap();
+        let ep2 = story_service::create_story(
+            &db,
+            make_story_input(
+                "Episode 2",
+                Some(StoryType::Episode),
+                Some(series.id.clone()),
+            ),
+        )
+        .unwrap();
+        ContainerRepository::reorder_children(
+            &db,
+            &series.id,
+            vec![
+                book2.id.clone(),
+                book1.id.clone(),
+                ep2.id.clone(),
+                ep1.id.clone(),
+            ],
+        )
+        .unwrap();
+
+        (
+            novel.id, ch1.id, ch2.id, series.id, book1.id, book2.id, ep1.id, ep2.id,
+        )
+    };
+
+    // Reopen a fresh SQLite connection to simulate restarting the app
+    let reopened = Database::new(db_path).unwrap();
+
+    let chapters = StoryRepository::list_by_container(&reopened, &novel_id).unwrap();
+    let chapter_ids: Vec<&str> = chapters.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(chapter_ids, vec![ch2_id.as_str(), ch1_id.as_str()]);
+
+    let child_containers = ContainerRepository::list_children(&reopened, &series_id).unwrap();
+    let child_container_ids: Vec<&str> = child_containers.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(
+        child_container_ids,
+        vec![book2_id.as_str(), book1_id.as_str()]
+    );
+
+    let child_stories = StoryRepository::list_by_container(&reopened, &series_id).unwrap();
+    let child_story_ids: Vec<&str> = child_stories.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(child_story_ids, vec![ep2_id.as_str(), ep1_id.as_str()]);
+}

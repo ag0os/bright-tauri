@@ -67,6 +67,11 @@ impl StoryRepository {
             .unwrap_or_else(|| "original".to_string());
         let tags_json = input.tags.map(|t| serde_json::to_string(&t).unwrap());
 
+        let story_order = match input.container_id.as_deref() {
+            Some(container_id) => Self::next_story_order(db, container_id)?,
+            None => 0,
+        };
+
         db.execute(
             "INSERT INTO stories (
                 id, universe_id, title, description, story_type, status, word_count,
@@ -92,7 +97,7 @@ impl StoryRepository {
                 &input.notes,
                 &input.outline,
                 &input.target_word_count,
-                0,  // story_order
+                &story_order,
                 &tags_json,
                 &input.color,
                 false,  // favorite
@@ -347,6 +352,18 @@ impl StoryRepository {
             params![word_count, &now, id],
         )?;
         Ok(())
+    }
+
+    /// Return the next sequential order value for a story inside `container_id`
+    fn next_story_order(db: &Database, container_id: &str) -> Result<i32> {
+        let conn = db.connection();
+        let conn = conn.lock().unwrap();
+
+        conn.query_row(
+            "SELECT COALESCE(MAX(\"order\"), -1) + 1 FROM stories WHERE container_id = ?1",
+            params![container_id],
+            |row| row.get(0),
+        )
     }
 
     /// Helper function to map a row to Story struct
@@ -932,5 +949,55 @@ mod tests {
 
         let loaded = StoryRepository::find_by_id(&db, &created.id).unwrap();
         assert_eq!(loaded.story_type, StoryType::Script);
+    }
+
+    #[test]
+    fn test_new_stories_in_container_append_after_reordered_siblings() {
+        let (db, _temp_dir) = setup_test_db();
+
+        let novel = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "novel".to_string(),
+            "My Novel".to_string(),
+            None,
+            0,
+        )
+        .unwrap();
+
+        let s1 = StoryRepository::create(
+            &db,
+            create_test_story_input("Chapter 1", StoryType::Chapter, Some(novel.id.clone())),
+        )
+        .unwrap();
+        let s2 = StoryRepository::create(
+            &db,
+            create_test_story_input("Chapter 2", StoryType::Chapter, Some(novel.id.clone())),
+        )
+        .unwrap();
+        assert_eq!(s1.order, Some(0));
+        assert_eq!(s2.order, Some(1));
+
+        ContainerRepository::reorder_children(&db, &novel.id, vec![s2.id.clone(), s1.id.clone()])
+            .unwrap();
+
+        let s3 = StoryRepository::create(
+            &db,
+            create_test_story_input("Chapter 3", StoryType::Chapter, Some(novel.id.clone())),
+        )
+        .unwrap();
+        assert_eq!(s3.order, Some(2));
+
+        let listed = StoryRepository::list_by_container(&db, &novel.id).unwrap();
+        let ids: Vec<&str> = listed.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec![s2.id.as_str(), s1.id.as_str(), s3.id.as_str()]);
+
+        let standalone = StoryRepository::create(
+            &db,
+            create_test_story_input("Standalone", StoryType::ShortStory, None),
+        )
+        .unwrap();
+        assert_eq!(standalone.order, Some(0));
     }
 }

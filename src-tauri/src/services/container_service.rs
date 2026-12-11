@@ -70,6 +70,14 @@ pub fn create_container(db: &Database, input: CreateContainerInput) -> Result<Co
 
     validate_container_kind(&input.container_type)?;
 
+    let order = match (input.order, input.parent_container_id.as_deref()) {
+        (Some(explicit), _) => explicit,
+        (None, Some(parent_id)) => {
+            ContainerRepository::next_child_order(db, parent_id).map_err(|e| e.to_string())?
+        }
+        (None, None) => 0,
+    };
+
     ContainerRepository::create(
         db,
         input.universe_id,
@@ -77,7 +85,7 @@ pub fn create_container(db: &Database, input: CreateContainerInput) -> Result<Co
         input.container_type,
         input.title,
         input.description,
-        input.order.unwrap_or(0),
+        order,
     )
     .map_err(|e| e.to_string())
 }
@@ -353,5 +361,59 @@ mod tests {
         )
         .unwrap();
         assert_eq!(series_to_novel.container_type, "novel");
+    }
+
+    #[test]
+    fn test_create_child_container_appends_after_reordered_siblings() {
+        let (db, _temp_dir) = setup_test_db();
+
+        let series = create_container(&db, make_create_input("series", "My Series")).unwrap();
+        let c1 = create_container(
+            &db,
+            CreateContainerInput {
+                universe_id: "universe-1".to_string(),
+                parent_container_id: Some(series.id.clone()),
+                container_type: "novel".to_string(),
+                title: "Book 1".to_string(),
+                description: None,
+                order: None,
+            },
+        )
+        .unwrap();
+        let c2 = create_container(
+            &db,
+            CreateContainerInput {
+                universe_id: "universe-1".to_string(),
+                parent_container_id: Some(series.id.clone()),
+                container_type: "novel".to_string(),
+                title: "Book 2".to_string(),
+                description: None,
+                order: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(c1.order, 0);
+        assert_eq!(c2.order, 1);
+
+        ContainerRepository::reorder_children(&db, &series.id, vec![c2.id.clone(), c1.id.clone()])
+            .unwrap();
+
+        let c3 = create_container(
+            &db,
+            CreateContainerInput {
+                universe_id: "universe-1".to_string(),
+                parent_container_id: Some(series.id.clone()),
+                container_type: "novel".to_string(),
+                title: "Book 3".to_string(),
+                description: None,
+                order: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(c3.order, 2);
+
+        let children = ContainerRepository::list_children(&db, &series.id).unwrap();
+        let ids: Vec<&str> = children.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, vec![c2.id.as_str(), c1.id.as_str(), c3.id.as_str()]);
     }
 }

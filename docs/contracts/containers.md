@@ -41,6 +41,14 @@ Reason: Authors group works, standalone stories, and nested groupings however fi
 Kind: functional
 Proof: Tests named `container_kinds_003_*` in `src-tauri/tests/contract/containers.rs`.
 
+### CONTAINER-VIEW-003 Moving a story or a container up or down inside a container is kept after a restart
+
+Reordering child containers or child stories inside a container persists the updated order in SQLite so reloading the container or restarting the application returns both lists in the updated order (frontend reorder UI proof added in Step 8).
+
+Reason: `reorder_container_children` previously looked up IDs only in the `containers` table, so reordering chapters or other stories inside a container failed with "Query returned no rows" and rolled back.
+Kind: functional
+Proof: Test named `container_view_003_reordering_containers_and_stories_persists_across_restart` in `src-tauri/tests/contract/containers.rs`.
+
 ## Decisions
 
 - [Stories inside containers design record](../design/stories-in-containers.md)
