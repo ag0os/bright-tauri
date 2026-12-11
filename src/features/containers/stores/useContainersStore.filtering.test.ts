@@ -117,6 +117,28 @@ describe('useContainersStore - Filtering', () => {
       expect(result[0].title).toBe('Short Stories Collection');
     });
 
+    it('filters by containerType: screenplay', () => {
+      useContainersStore.setState({
+        containers: [
+          ...mockContainers,
+          createMockContainer({
+            id: 'container-5',
+            title: 'Pilot Screenplay',
+            description: 'Opening episode script',
+            containerType: 'screenplay',
+            order: 4,
+          }),
+        ],
+      });
+      const { setFilter, getFilteredContainers } = useContainersStore.getState();
+      setFilter('containerType', 'screenplay');
+
+      const result = getFilteredContainers();
+      expect(result).toHaveLength(1);
+      expect(result[0].containerType).toBe('screenplay');
+      expect(result[0].title).toBe('Pilot Screenplay');
+    });
+
     it('filters by searchQuery in title (case-insensitive)', () => {
       const { setFilter, getFilteredContainers } = useContainersStore.getState();
       setFilter('searchQuery', 'novel');

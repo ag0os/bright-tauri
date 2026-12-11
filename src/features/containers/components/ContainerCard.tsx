@@ -5,9 +5,13 @@
  * Shows container type, child count, and leaf/non-leaf status.
  */
 
-import { Book, Books, FolderOpen, Gear, Trash } from '@phosphor-icons/react';
+import { Book, Books, FilmSlate, FolderOpen, Gear, Trash } from '@phosphor-icons/react';
 import type React from 'react';
 import { useState } from 'react';
+import {
+  getContainerKindLabel,
+  useContainerKindsStore,
+} from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
 import type { Container } from '@/types';
 import '@/design-system/tokens/colors/ink-and-paper.css';
@@ -31,6 +35,8 @@ const getContainerIcon = (type: string): React.ReactNode => {
   switch (type) {
     case 'novel':
       return <Book className={iconClass} />;
+    case 'screenplay':
+      return <FilmSlate className={iconClass} />;
     case 'series':
       return <Books className={iconClass} />;
     case 'collection':
@@ -38,11 +44,6 @@ const getContainerIcon = (type: string): React.ReactNode => {
     default:
       return <FolderOpen className={iconClass} />;
   }
-};
-
-// Format container type for display
-const formatContainerType = (type: string): string => {
-  return type.charAt(0).toUpperCase() + type.slice(1);
 };
 
 // Format timestamp as relative time
@@ -66,6 +67,7 @@ export function ContainerCard({ container, childCount, onClick, onDelete }: Cont
   const [isHovered, setIsHovered] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
   const navigate = useNavigationStore((state) => state.navigate);
+  const containerKinds = useContainerKindsStore((state) => state.kinds);
 
   const handleCardClick = () => {
     onClick(container);
@@ -172,7 +174,7 @@ export function ContainerCard({ container, childCount, onClick, onDelete }: Cont
                   fontWeight: 'var(--fw-medium)',
                 }}
               >
-                {formatContainerType(container.containerType)}
+                {getContainerKindLabel(containerKinds, container.containerType)}
               </span>
             </div>
           </div>

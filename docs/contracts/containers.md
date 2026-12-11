@@ -6,9 +6,16 @@ covers:
   - src-tauri/src/services/container_service.rs
   - src-tauri/src/commands/container.rs
   - src-tauri/src/repositories/container.rs
+  - src/shared/api/containerKinds.ts
+  - src/shared/stores/useContainerKindsStore.ts
+  - src/features/containers/components/CreateContainerModal.tsx
+  - src/features/containers/views/ContainerSettings.tsx
+  - src/features/containers/components/ContainerCard.tsx
+  - src/features/stories/views/StoriesList.tsx
 depends_on: []
 tests:
   - src-tauri/tests/contract/containers.rs
+  - src/test/contract/containers.test.tsx
 ---
 
 # Containers
@@ -19,11 +26,11 @@ Coverage: unknown
 
 ### CONTAINER-KINDS-001 Kinds come from one definition; screens and backend offer and accept exactly its kinds
 
-Container kinds come from one bundled definition (`novel`, `screenplay`, `series`, `collection`). The backend offers those kinds through `list_container_kinds` and accepts only those kinds on container creation and update; screens read from that same definition (frontend proof added in Step 6).
+Container kinds come from one bundled definition (`novel`, `screenplay`, `series`, `collection`). The backend offers those kinds through `list_container_kinds` and accepts only those kinds on container creation and update; screens read from that same definition and offer exactly its kinds.
 
 Reason: Container kinds were previously repeated as literals across the backend and five frontend files, and `update_container` accepted any string without validation. One definition keeps kinds, their labels, and their rules aligned everywhere.
 Kind: functional
-Proof: Tests named `container_kinds_001_*` in `src-tauri/tests/contract/containers.rs`.
+Proof: Tests named `container_kinds_001_*` in `src-tauri/tests/contract/containers.rs` and `CONTAINER-KINDS-001` in `src/test/contract/containers.test.tsx`.
 
 ### CONTAINER-KINDS-002 A work accepts only its part; anything else is refused with a reason the author can read
 

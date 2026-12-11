@@ -65,12 +65,3 @@ export const ELEMENT_TYPE_OPTIONS: { value: ElementType; label: string }[] = [
   { value: 'concept', label: 'Concept' },
   { value: 'custom', label: 'Custom' },
 ] as const;
-
-// Container type filter options
-// Note: Container types are stored as strings in the Container model (containerType: string)
-// These represent the common organizational container types in the application
-export const CONTAINER_TYPE_OPTIONS: { value: string; label: string }[] = [
-  { value: 'novel', label: 'Novel' },
-  { value: 'series', label: 'Series' },
-  { value: 'collection', label: 'Collection' },
-] as const;

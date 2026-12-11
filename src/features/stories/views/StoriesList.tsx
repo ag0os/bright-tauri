@@ -15,7 +15,8 @@ import { StoryCard } from '@/features/stories/components/StoryCard';
 import { useStoriesStore } from '@/features/stories/stores/useStoriesStore';
 import { useUniverseStore } from '@/features/universe/stores/useUniverseStore';
 import { PageLayout } from '@/shared/components/PageLayout';
-import { CONTAINER_TYPE_OPTIONS, STORY_TYPE_OPTIONS } from '@/shared/config/filter-options';
+import { STORY_TYPE_OPTIONS } from '@/shared/config/filter-options';
+import { useContainerKindsStore } from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
 import type { Container, StorySummary, StoryType } from '@/types';
 import '@/design-system/tokens/colors/ink-and-paper.css';
@@ -53,6 +54,12 @@ export function StoriesList() {
     getFilteredContainers,
   } = useContainersStore();
 
+  const {
+    kinds: containerKinds,
+    error: containerKindsError,
+    loadKinds: loadContainerKinds,
+  } = useContainerKindsStore();
+
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showCreateContainerModal, setShowCreateContainerModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -63,13 +70,19 @@ export function StoriesList() {
   const [showDeleteContainerModal, setShowDeleteContainerModal] = useState(false);
   const [isDeletingContainer, setIsDeletingContainer] = useState(false);
 
-  // Load stories and containers on mount
+  // Load stories, containers, and container kinds on mount
   useEffect(() => {
     if (currentUniverse) {
       loadStories(currentUniverse.id);
       loadContainers(currentUniverse.id);
     }
   }, [currentUniverse, loadStories, loadContainers]);
+
+  useEffect(() => {
+    if (containerKinds.length === 0) {
+      loadContainerKinds();
+    }
+  }, [containerKinds.length, loadContainerKinds]);
 
   const handleTabChange = (tab: 'stories' | 'universe') => {
     if (tab === 'universe') {
@@ -200,7 +213,11 @@ export function StoriesList() {
               type="button"
               className="btn btn-outline btn-base"
               onClick={() => setShowCreateContainerModal(true)}
-              title="Create a container (Novel, Series, Collection)"
+              title={
+                containerKinds.length > 0
+                  ? `Create a container (${containerKinds.map((kind) => kind.label).join(', ')})`
+                  : 'Create a container'
+              }
             >
               <FolderPlus className="icon icon-base" />
               New Container
@@ -254,8 +271,8 @@ export function StoriesList() {
               onChange={(e) => setContainerFilter('containerType', e.target.value || null)}
             >
               <option value="">All Containers</option>
-              {CONTAINER_TYPE_OPTIONS.map(({ value, label }) => (
-                <option key={value} value={value}>
+              {containerKinds.map(({ id, label }) => (
+                <option key={id} value={id}>
                   {label}
                 </option>
               ))}
@@ -307,8 +324,9 @@ export function StoriesList() {
         </div>
 
         {/* Error State */}
-        {(error || containersError) && (
+        {(error || containersError || containerKindsError) && (
           <div
+            role="alert"
             style={{
               padding: 'var(--spacing-4)',
               backgroundColor: 'var(--error-soft)',
@@ -319,7 +337,7 @@ export function StoriesList() {
               fontSize: 'var(--fs-sm)',
             }}
           >
-            {error || containersError}
+            {error || containersError || containerKindsError}
           </div>
         )}
 

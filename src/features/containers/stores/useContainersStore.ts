@@ -21,7 +21,7 @@ const CHILDREN_CACHE_SIZE = 100; // Maximum number of container children to cach
 const CHILDREN_CACHE_TTL = 5 * 60 * 1000; // 5 minutes TTL for cached children
 
 interface ContainerFilters {
-  containerType: string | null; // 'novel' | 'series' | 'collection' | null
+  containerType: string | null; // Container kind id from bundled definition, or null
   searchQuery: string;
 }
 

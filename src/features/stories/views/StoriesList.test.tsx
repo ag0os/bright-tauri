@@ -7,16 +7,62 @@
  * - Sort controls work properly
  */
 
-import { screen, waitFor } from '@testing-library/react';
+import { invoke } from '@tauri-apps/api/core';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useContainersStore } from '@/features/containers/stores/useContainersStore';
 import { useStoriesStore } from '@/features/stories/stores/useStoriesStore';
 import { useUniverseStore } from '@/features/universe/stores/useUniverseStore';
+import { useContainerKindsStore } from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
-import { renderWithProviders } from '@/test/utils';
+import { mockTauriInvoke, renderWithProviders, resetTauriMocks } from '@/test/utils';
 import type { Universe } from '@/types';
+import type { ContainerKind } from '@/types/ContainerKind';
 import { StoriesList } from './StoriesList';
+
+const mockContainerKinds: ContainerKind[] = [
+  {
+    id: 'novel',
+    label: 'Novel',
+    category: 'work',
+    partStoryType: 'chapter',
+    partLabel: 'Chapter',
+    partPluralLabel: 'Chapters',
+    preferredStoryType: null,
+    preferredContainerKind: null,
+  },
+  {
+    id: 'screenplay',
+    label: 'Screenplay',
+    category: 'work',
+    partStoryType: 'scene',
+    partLabel: 'Scene',
+    partPluralLabel: 'Scenes',
+    preferredStoryType: null,
+    preferredContainerKind: null,
+  },
+  {
+    id: 'series',
+    label: 'Series',
+    category: 'grouping',
+    partStoryType: null,
+    partLabel: null,
+    partPluralLabel: null,
+    preferredStoryType: 'episode',
+    preferredContainerKind: 'novel',
+  },
+  {
+    id: 'collection',
+    label: 'Collection',
+    category: 'grouping',
+    partStoryType: null,
+    partLabel: null,
+    partPluralLabel: null,
+    preferredStoryType: null,
+    preferredContainerKind: null,
+  },
+];
 
 // Mock stores
 vi.mock('@/features/stories/stores/useStoriesStore');
@@ -91,6 +137,13 @@ describe('StoriesList - Filter UI', () => {
   beforeEach(() => {
     // Reset mocks
     vi.clearAllMocks();
+    resetTauriMocks();
+    mockTauriInvoke('list_container_kinds', mockContainerKinds);
+    useContainerKindsStore.setState({
+      kinds: mockContainerKinds,
+      isLoading: false,
+      error: null,
+    });
 
     // Setup mock functions
     mockNavigate = vi.fn();
@@ -213,7 +266,7 @@ describe('StoriesList - Filter UI', () => {
       });
 
       // Container types should NOT be present anywhere in the type filter
-      const invalidOptions = ['Novel', 'Series', 'Collection'];
+      const invalidOptions = ['Novel', 'Screenplay', 'Series', 'Collection'];
 
       // Get the type filter select
       const typeSelect = getTypeFilterSelect() as HTMLSelectElement;
@@ -311,6 +364,58 @@ describe('StoriesList - Filter UI', () => {
 
       const actualValues = options.map((opt) => opt.value);
       expect(actualValues).toEqual(expectedValues);
+    });
+  });
+
+  describe('Container Type Filter Dropdown', () => {
+    it('lists container kinds from the shared definition and includes them in the New Container tooltip', async () => {
+      renderWithProviders(<StoriesList />);
+
+      const containerSelect = await screen.findByRole('combobox', {
+        name: (_, element) =>
+          element instanceof HTMLSelectElement &&
+          Array.from(element.options).some((opt) => opt.text === 'All Containers'),
+      });
+      const options = Array.from((containerSelect as HTMLSelectElement).options).map((opt) => [
+        opt.value,
+        opt.text,
+      ]);
+
+      expect(options).toEqual([
+        ['', 'All Containers'],
+        ['novel', 'Novel'],
+        ['screenplay', 'Screenplay'],
+        ['series', 'Series'],
+        ['collection', 'Collection'],
+      ]);
+      expect(screen.getByRole('button', { name: /new container/i })).toHaveAttribute(
+        'title',
+        'Create a container (Novel, Screenplay, Series, Collection)',
+      );
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      // Kinds were already loaded in store, so mount must not re-fetch.
+      expect(invoke).not.toHaveBeenCalledWith('list_container_kinds');
+
+      // Clearing kinds triggers loadContainerKinds via the effect dependency.
+      await act(async () => {
+        useContainerKindsStore.setState({ kinds: [] });
+      });
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith('list_container_kinds'));
+    });
+
+    it('falls back cleanly while loading kinds and surfaces errors if loading kinds fails', async () => {
+      useContainerKindsStore.setState({ kinds: [], isLoading: false, error: null });
+      mockTauriInvoke('list_container_kinds', () =>
+        Promise.reject(new Error('Failed to load kinds')),
+      );
+
+      renderWithProviders(<StoriesList />);
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load kinds');
+      expect(screen.getByRole('button', { name: /new container/i })).toHaveAttribute(
+        'title',
+        'Create a container',
+      );
     });
   });
 

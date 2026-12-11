@@ -1,13 +1,17 @@
 /**
  * Create Container Modal
  *
- * Modal component for creating a new container (Novel, Series, Collection).
+ * Modal component for creating a new container using the bundled container-kinds definition.
  */
 
 import { X } from '@phosphor-icons/react';
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useState } from 'react';
 import { useContainersStore } from '@/features/containers/stores/useContainersStore';
 import { useUniverseStore } from '@/features/universe/stores/useUniverseStore';
+import {
+  orderContainerKinds,
+  useContainerKindsStore,
+} from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
 import '@/design-system/tokens/colors/ink-and-paper.css';
 import '@/design-system/tokens/typography/newsreader-geist.css';
@@ -15,6 +19,7 @@ import '@/design-system/tokens/icons/phosphor.css';
 import '@/design-system/tokens/atoms/button/minimal-squared.css';
 import '@/design-system/tokens/atoms/input/filled-background.css';
 import '@/design-system/tokens/spacing.css';
+import '@/shared/components/FormModal.css';
 
 interface CreateContainerModalProps {
   onClose: () => void;
@@ -22,36 +27,47 @@ interface CreateContainerModalProps {
     id: string;
     title: string;
   };
+  preferredKindId?: string | null;
+  stayInContainer?: boolean;
 }
 
-type ContainerType = 'novel' | 'series' | 'collection';
-
-const containerTypeOptions: { value: ContainerType; label: string }[] = [
-  { value: 'novel', label: 'Novel' },
-  { value: 'series', label: 'Series' },
-  { value: 'collection', label: 'Collection' },
-];
-
-export function CreateContainerModal({ onClose, parentContainer }: CreateContainerModalProps) {
+export function CreateContainerModal({
+  onClose,
+  parentContainer,
+  preferredKindId,
+  stayInContainer = false,
+}: CreateContainerModalProps) {
   const navigate = useNavigationStore((state) => state.navigate);
   const currentUniverse = useUniverseStore((state) => state.currentUniverse);
   const { createContainer } = useContainersStore();
+  const { kinds, isLoading: kindsLoading, error: kindsError, loadKinds } = useContainerKindsStore();
 
-  const [formData, setFormData] = useState({
-    title: '',
-    description: '',
-    containerType: 'novel' as ContainerType,
-  });
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [containerType, setContainerType] = useState('');
 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  useEffect(() => {
+    if (kinds.length === 0) {
+      loadKinds();
+    }
+  }, [kinds.length, loadKinds]);
+
+  const orderedKinds = useMemo(
+    () => orderContainerKinds(kinds, preferredKindId),
+    [kinds, preferredKindId],
+  );
+  const selectedContainerType = containerType || orderedKinds[0]?.id || '';
+  const hasKinds = orderedKinds.length > 0;
+  const generalError = errors.general || (!hasKinds ? kindsError : null);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
 
-    // Validate
     const newErrors: Record<string, string> = {};
-    if (!formData.title.trim()) {
+    if (!title.trim()) {
       newErrors.title = 'Title is required';
     }
 
@@ -65,7 +81,11 @@ export function CreateContainerModal({ onClose, parentContainer }: CreateContain
       return;
     }
 
-    // Submit
+    if (!selectedContainerType) {
+      setErrors({ general: kindsError || 'Container types are unavailable' });
+      return;
+    }
+
     setIsSubmitting(true);
     setErrors({});
 
@@ -73,14 +93,15 @@ export function CreateContainerModal({ onClose, parentContainer }: CreateContain
       const container = await createContainer({
         universeId: currentUniverse.id,
         parentContainerId: parentContainer?.id || null,
-        containerType: formData.containerType,
-        title: formData.title.trim(),
-        description: formData.description.trim() || null,
-        order: null, // Backend will auto-assign order
+        containerType: selectedContainerType,
+        title: title.trim(),
+        description: description.trim() || null,
+        order: null,
       });
 
-      // Navigate to container view
-      navigate({ screen: 'container-view', containerId: container.id });
+      if (!stayInContainer) {
+        navigate({ screen: 'container-view', containerId: container.id });
+      }
       onClose();
     } catch (error) {
       console.error('Failed to create container:', error);
@@ -96,20 +117,7 @@ export function CreateContainerModal({ onClose, parentContainer }: CreateContain
 
   return (
     <div
-      className="option-1 typo-1 icons-1 button-2 input-5"
-      style={{
-        position: 'fixed',
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        backgroundColor: 'rgba(0, 0, 0, 0.5)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 1000,
-        padding: 'var(--spacing-4)',
-      }}
+      className="form-modal-overlay option-1 typo-1 icons-1 button-2 input-5"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -120,59 +128,23 @@ export function CreateContainerModal({ onClose, parentContainer }: CreateContain
       aria-labelledby={titleId}
       aria-describedby={descriptionId}
     >
-      <div
-        style={{
-          backgroundColor: 'var(--surface)',
-          borderRadius: '8px',
-          maxWidth: '600px',
-          width: '100%',
-          maxHeight: '90vh',
-          overflow: 'auto',
-          boxShadow: 'var(--shadow-xl)',
-        }}
-      >
+      <div className="form-modal-dialog">
         {/* Header */}
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            padding: 'var(--spacing-6)',
-            borderBottom: '1px solid var(--border)',
-          }}
-        >
+        <div className="form-modal-header">
           <div>
-            <h2
-              id={titleId}
-              style={{
-                fontFamily: 'var(--font-display)',
-                fontSize: 'var(--type-h3-size)',
-                fontWeight: 'var(--type-h3-weight)',
-                color: 'var(--fg1)',
-                margin: 0,
-              }}
-            >
-              Create New Container
+            <h2 id={titleId} className="form-modal-title">
+              Create container
             </h2>
             {parentContainer && (
-              <p
-                id={descriptionId}
-                style={{
-                  fontFamily: 'var(--font-body)',
-                  fontSize: 'var(--fs-sm)',
-                  color: 'var(--fg2)',
-                  margin: '4px 0 0 0',
-                }}
-              >
+              <p id={descriptionId} className="form-modal-subtitle">
                 Adding to: {parentContainer.title}
               </p>
             )}
           </div>
           <button
-            className="btn btn-ghost btn-sm"
+            className="btn btn-ghost btn-sm form-modal-close"
             onClick={onClose}
             aria-label="Close modal"
-            style={{ padding: 'var(--spacing-1)' }}
             type="button"
           >
             <X className="icon icon-base" />
@@ -181,59 +153,39 @@ export function CreateContainerModal({ onClose, parentContainer }: CreateContain
 
         {/* Form */}
         <form onSubmit={handleSubmit}>
-          <div
-            style={{
-              padding: 'var(--spacing-6)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 'var(--spacing-5)',
-            }}
-          >
+          <div className="form-modal-body">
             {/* General Error */}
-            {errors.general && (
-              <div
-                style={{
-                  padding: 'var(--spacing-3)',
-                  backgroundColor: 'var(--error-soft)',
-                  color: 'var(--error)',
-                  borderRadius: '4px',
-                  fontFamily: 'var(--font-body)',
-                  fontSize: 'var(--fs-sm)',
-                }}
-              >
-                {errors.general}
+            {generalError && (
+              <div role="alert" className="form-modal-error">
+                {generalError}
               </div>
             )}
 
             {/* Container Type */}
             <div className="input-group input-5">
               <label className="input-label" htmlFor="container-type">
-                Container Type
+                Container type
                 <span className="required">*</span>
               </label>
               <div className="input-wrapper">
                 <select
                   id="container-type"
-                  className="input-field input-base"
-                  value={formData.containerType}
-                  onChange={(e) =>
-                    setFormData({ ...formData, containerType: e.target.value as ContainerType })
-                  }
-                  style={{
-                    backgroundColor: 'var(--surface)',
-                    border: '1px solid var(--border)',
-                    borderRadius: '4px',
-                    padding: 'var(--spacing-2) var(--spacing-3)',
-                    fontFamily: 'var(--font-body)',
-                    fontSize: 'var(--fs-base)',
-                    color: 'var(--fg1)',
-                  }}
+                  className="input-field input-base form-modal-select"
+                  value={selectedContainerType}
+                  onChange={(e) => setContainerType(e.target.value)}
+                  disabled={!hasKinds || isSubmitting}
                 >
-                  {containerTypeOptions.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
+                  {hasKinds ? (
+                    orderedKinds.map((option) => (
+                      <option key={option.id} value={option.id}>
+                        {option.label}
+                      </option>
+                    ))
+                  ) : (
+                    <option value="">
+                      {kindsLoading ? 'Loading container types...' : 'Unavailable'}
                     </option>
-                  ))}
+                  )}
                 </select>
               </div>
             </div>
@@ -250,8 +202,8 @@ export function CreateContainerModal({ onClose, parentContainer }: CreateContain
                   type="text"
                   className="input-field input-base"
                   placeholder="Enter container title"
-                  value={formData.title}
-                  onChange={(e) => setFormData({ ...formData, title: e.target.value })}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
                   required
                 />
               </div>
@@ -266,15 +218,11 @@ export function CreateContainerModal({ onClose, parentContainer }: CreateContain
               <div className="input-wrapper">
                 <textarea
                   id="container-description"
-                  className="input-field input-base"
+                  className="input-field input-base form-modal-textarea"
                   placeholder="Brief description of this container"
-                  value={formData.description}
-                  onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
                   rows={3}
-                  style={{
-                    resize: 'vertical',
-                    minHeight: '80px',
-                  }}
                 />
               </div>
               <div className="input-helper">Optional description</div>
@@ -282,16 +230,7 @@ export function CreateContainerModal({ onClose, parentContainer }: CreateContain
           </div>
 
           {/* Footer */}
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'flex-end',
-              gap: 'var(--spacing-3)',
-              padding: 'var(--spacing-6)',
-              borderTop: '1px solid var(--border)',
-              backgroundColor: 'var(--bg)',
-            }}
-          >
+          <div className="form-modal-footer">
             <button
               type="button"
               className="btn btn-ghost btn-base"
@@ -300,8 +239,12 @@ export function CreateContainerModal({ onClose, parentContainer }: CreateContain
             >
               Cancel
             </button>
-            <button type="submit" className="btn btn-primary btn-base" disabled={isSubmitting}>
-              {isSubmitting ? 'Creating...' : 'Create Container'}
+            <button
+              type="submit"
+              className="btn btn-primary btn-base"
+              disabled={!hasKinds || isSubmitting}
+            >
+              {isSubmitting ? 'Creating...' : 'Create container'}
             </button>
           </div>
         </form>

@@ -8,6 +8,10 @@
 import { ArrowLeft } from '@phosphor-icons/react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { useContainersStore } from '@/features/containers/stores/useContainersStore';
+import {
+  getContainerKindLabel,
+  useContainerKindsStore,
+} from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
 import { useToastStore } from '@/shared/stores/useToastStore';
 import type { Container } from '@/types';
@@ -19,12 +23,6 @@ import '@/design-system/tokens/atoms/input/filled-background.css';
 import '@/design-system/tokens/spacing.css';
 import '@/features/settings/views/SettingsPage.css';
 
-const CONTAINER_TYPES = [
-  { value: 'novel', label: 'Novel' },
-  { value: 'series', label: 'Series' },
-  { value: 'collection', label: 'Collection' },
-];
-
 export function ContainerSettings() {
   const currentRoute = useNavigationStore((state) => state.currentRoute);
   const goBack = useNavigationStore((state) => state.goBack);
@@ -32,6 +30,7 @@ export function ContainerSettings() {
   const navigate = useNavigationStore((state) => state.navigate);
   const getContainer = useContainersStore((state) => state.getContainer);
   const updateContainer = useContainersStore((state) => state.updateContainer);
+  const { kinds, isLoading: kindsLoading, error: kindsError, loadKinds } = useContainerKindsStore();
   const showSuccess = useToastStore((state) => state.success);
   const showError = useToastStore((state) => state.error);
 
@@ -50,6 +49,12 @@ export function ContainerSettings() {
   // Extract container ID from route
   const containerId =
     currentRoute.screen === 'container-settings' ? currentRoute.containerId : null;
+
+  useEffect(() => {
+    if (kinds.length === 0) {
+      loadKinds();
+    }
+  }, [kinds.length, loadKinds]);
 
   // Load container on mount
   useEffect(() => {
@@ -129,7 +134,7 @@ export function ContainerSettings() {
     }
   };
 
-  if (isLoading) {
+  if (isLoading || (kindsLoading && kinds.length === 0)) {
     return (
       <div className="settings-page">
         <div className="settings-page__loading">Loading container settings...</div>
@@ -144,6 +149,9 @@ export function ContainerSettings() {
       </div>
     );
   }
+
+  const hasKinds = kinds.length > 0;
+  const generalError = errors.general || (!hasKinds ? kindsError : null);
 
   return (
     <div className="settings-page option-1 typo-1 icons-1 button-2 input-5">
@@ -160,7 +168,7 @@ export function ContainerSettings() {
         </button>
 
         <div className="settings-page__header-content">
-          <h1 className="settings-page__title">Container Settings</h1>
+          <h1 className="settings-page__title">Container settings</h1>
           <p className="settings-page__subtitle">Edit container metadata</p>
         </div>
       </div>
@@ -170,12 +178,16 @@ export function ContainerSettings() {
         <form onSubmit={handleSubmit}>
           <div className="settings-page__form-fields">
             {/* General Error */}
-            {errors.general && <div className="settings-page__error-banner">{errors.general}</div>}
+            {generalError && (
+              <div role="alert" className="settings-page__error-banner">
+                {generalError}
+              </div>
+            )}
 
             {/* Container Type */}
             <div className="input-group input-5">
               <label className="input-label" htmlFor="container-type">
-                Container Type
+                Container type
                 <span className="required">*</span>
               </label>
               <div className="input-wrapper">
@@ -184,13 +196,19 @@ export function ContainerSettings() {
                   className="input-field input-base"
                   value={formData.containerType}
                   onChange={(e) => setFormData({ ...formData, containerType: e.target.value })}
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || !hasKinds}
                 >
-                  {CONTAINER_TYPES.map((type) => (
-                    <option key={type.value} value={type.value}>
-                      {type.label}
+                  {hasKinds ? (
+                    kinds.map((kind) => (
+                      <option key={kind.id} value={kind.id}>
+                        {kind.label}
+                      </option>
+                    ))
+                  ) : (
+                    <option value={formData.containerType}>
+                      {getContainerKindLabel(kinds, formData.containerType)}
                     </option>
-                  ))}
+                  )}
                 </select>
               </div>
             </div>
