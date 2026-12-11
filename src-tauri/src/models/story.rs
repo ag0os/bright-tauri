@@ -356,6 +356,16 @@ mod tests {
     }
 
     #[test]
+    fn test_screenplay_story_type_serialization() {
+        let story_type = StoryType::Screenplay;
+        let json = serde_json::to_string(&story_type).unwrap();
+        assert_eq!(json, "\"screenplay\"");
+
+        let deserialized: StoryType = serde_json::from_str(&json).unwrap();
+        assert_eq!(story_type, deserialized);
+    }
+
+    #[test]
     fn test_story_status_serialization() {
         let status = StoryStatus::InProgress;
         let json = serde_json::to_string(&status).unwrap();

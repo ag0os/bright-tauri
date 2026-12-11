@@ -1041,4 +1041,112 @@ mod tests {
         assert_eq!(subtree[2].id, child2.id);
         assert_eq!(subtree[2].title, "Book 2");
     }
+
+    #[test]
+    fn test_reorder_children_reorders_containers() {
+        let (db, _temp_dir) = setup_test_db();
+
+        let parent = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "series".to_string(),
+            "My Series".to_string(),
+            None,
+            0,
+        )
+        .unwrap();
+
+        let first = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            Some(parent.id.clone()),
+            "novel".to_string(),
+            "Book 1".to_string(),
+            None,
+            0,
+        )
+        .unwrap();
+
+        let second = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            Some(parent.id.clone()),
+            "novel".to_string(),
+            "Book 2".to_string(),
+            None,
+            1,
+        )
+        .unwrap();
+
+        ContainerRepository::reorder_children(
+            &db,
+            &parent.id,
+            vec![second.id.clone(), first.id.clone()],
+        )
+        .unwrap();
+
+        let children = ContainerRepository::list_children(&db, &parent.id).unwrap();
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0].id, second.id);
+        assert_eq!(children[0].order, 0);
+        assert_eq!(children[1].id, first.id);
+        assert_eq!(children[1].order, 1);
+    }
+
+    #[test]
+    fn test_reorder_children_fails_for_stories() {
+        let (db, _temp_dir) = setup_test_db();
+
+        let parent = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "novel".to_string(),
+            "My Novel".to_string(),
+            None,
+            0,
+        )
+        .unwrap();
+
+        db.execute(
+            "INSERT INTO stories (id, universe_id, container_id, title, \"order\", last_edited_at, variation_group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                "story-1",
+                "universe-1",
+                &parent.id,
+                "Chapter 1",
+                0,
+                "2024-01-01T00:00:00Z",
+                "vg-1",
+                "2024-01-01T00:00:00Z",
+                "2024-01-01T00:00:00Z"
+            ],
+        )
+        .unwrap();
+
+        db.execute(
+            "INSERT INTO stories (id, universe_id, container_id, title, \"order\", last_edited_at, variation_group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                "story-2",
+                "universe-1",
+                &parent.id,
+                "Chapter 2",
+                1,
+                "2024-01-01T00:00:00Z",
+                "vg-2",
+                "2024-01-01T00:00:00Z",
+                "2024-01-01T00:00:00Z"
+            ],
+        )
+        .unwrap();
+
+        let result = ContainerRepository::reorder_children(
+            &db,
+            &parent.id,
+            vec!["story-2".to_string(), "story-1".to_string()],
+        );
+
+        assert!(matches!(result, Err(rusqlite::Error::QueryReturnedNoRows)));
+    }
 }
