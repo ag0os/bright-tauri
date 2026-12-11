@@ -157,7 +157,7 @@ describe('useStoriesStore - Filter and Sort Functionality', () => {
     it('filters stories by treatment type', () => {
       const stories: StorySummary[] = [
         createMockStory({ id: 's1', storyType: 'treatment', title: 'Treatment 1' }),
-        createMockStory({ id: 's2', storyType: 'screenplay', title: 'Screenplay' }),
+        createMockStory({ id: 's2', storyType: 'script', title: 'Script' }),
       ];
 
       act(() => {
@@ -170,20 +170,20 @@ describe('useStoriesStore - Filter and Sort Functionality', () => {
       expect(filtered[0].storyType).toBe('treatment');
     });
 
-    it('filters stories by screenplay type', () => {
+    it('filters stories by script type', () => {
       const stories: StorySummary[] = [
-        createMockStory({ id: 's1', storyType: 'screenplay', title: 'Screenplay 1' }),
+        createMockStory({ id: 's1', storyType: 'script', title: 'Script 1' }),
         createMockStory({ id: 's2', storyType: 'chapter', title: 'Chapter' }),
       ];
 
       act(() => {
         useStoriesStore.setState({ stories });
-        useStoriesStore.getState().setFilter('type', 'screenplay');
+        useStoriesStore.getState().setFilter('type', 'script');
       });
 
       const filtered = useStoriesStore.getState().getFilteredAndSortedStories();
       expect(filtered).toHaveLength(1);
-      expect(filtered[0].storyType).toBe('screenplay');
+      expect(filtered[0].storyType).toBe('script');
     });
 
     it('returns empty array when no stories match type filter', () => {
@@ -796,7 +796,7 @@ describe('useStoriesStore - Filter and Sort Functionality', () => {
         createMockStory({ id: 's5', storyType: 'poem' }),
         createMockStory({ id: 's6', storyType: 'outline' }),
         createMockStory({ id: 's7', storyType: 'treatment' }),
-        createMockStory({ id: 's8', storyType: 'screenplay' }),
+        createMockStory({ id: 's8', storyType: 'script' }),
       ];
 
       act(() => {
@@ -812,17 +812,8 @@ describe('useStoriesStore - Filter and Sort Functionality', () => {
         | 'poem'
         | 'outline'
         | 'treatment'
-        | 'screenplay'
-      > = [
-        'chapter',
-        'short-story',
-        'scene',
-        'episode',
-        'poem',
-        'outline',
-        'treatment',
-        'screenplay',
-      ];
+        | 'script'
+      > = ['chapter', 'short-story', 'scene', 'episode', 'poem', 'outline', 'treatment', 'script'];
 
       validTypes.forEach((type) => {
         act(() => {

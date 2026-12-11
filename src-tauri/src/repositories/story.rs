@@ -724,14 +724,14 @@ mod tests {
     }
 
     #[test]
-    fn test_create_and_read_screenplay_story() {
+    fn test_create_and_read_script_story() {
         let (db, _temp_dir) = setup_test_db();
 
-        let story_input = create_test_story_input("Draft Script", StoryType::Screenplay, None);
+        let story_input = create_test_story_input("Draft Script", StoryType::Script, None);
         let created = StoryRepository::create(&db, story_input).unwrap();
-        assert_eq!(created.story_type, StoryType::Screenplay);
+        assert_eq!(created.story_type, StoryType::Script);
 
         let loaded = StoryRepository::find_by_id(&db, &created.id).unwrap();
-        assert_eq!(loaded.story_type, StoryType::Screenplay);
+        assert_eq!(loaded.story_type, StoryType::Script);
     }
 }

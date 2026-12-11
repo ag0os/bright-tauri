@@ -32,6 +32,11 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
         conn.execute("INSERT INTO schema_version (version) VALUES (2)", [])?;
     }
 
+    if current_version < 3 {
+        migrate_v3(conn)?;
+        conn.execute("INSERT INTO schema_version (version) VALUES (3)", [])?;
+    }
+
     Ok(())
 }
 
@@ -246,6 +251,16 @@ fn migrate_v2(conn: &Connection) -> Result<()> {
     )?;
 
     backfill_existing_stories(conn)?;
+
+    Ok(())
+}
+
+/// Version 3 - Rename stored story_type 'screenplay' to 'script'
+fn migrate_v3(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "UPDATE stories SET story_type = 'script' WHERE story_type = 'screenplay'",
+        [],
+    )?;
 
     Ok(())
 }
@@ -472,5 +487,114 @@ mod tests {
             snapshot_content,
             "{\"root\":{\"children\":[{\"children\":[{\"text\":\"Legacy content\"}]}]}}"
         );
+    }
+
+    #[test]
+    fn test_run_migrations_renames_screenplay_stories_to_script() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute(
+            "CREATE TABLE schema_version (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )",
+            [],
+        )
+        .unwrap();
+        migrate_v1(&conn).unwrap();
+        conn.execute("INSERT INTO schema_version (version) VALUES (1)", [])
+            .unwrap();
+        migrate_v2(&conn).unwrap();
+        conn.execute("INSERT INTO schema_version (version) VALUES (2)", [])
+            .unwrap();
+
+        conn.execute(
+            "INSERT INTO universes (id, name, description, created_at, updated_at, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                "universe-1",
+                "Test Universe",
+                "Test",
+                "2024-01-01T00:00:00Z",
+                "2024-01-01T00:00:00Z",
+                "active"
+            ],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO stories (
+                id, universe_id, title, description, story_type, status, word_count,
+                last_edited_at, version, variation_group_id, variation_type, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                "story-screenplay",
+                "universe-1",
+                "Old Screenplay",
+                "A script story",
+                "screenplay",
+                "draft",
+                0,
+                "2024-01-02T00:00:00Z",
+                1,
+                "vg-1",
+                "original",
+                "2024-01-01T00:00:00Z",
+                "2024-01-02T00:00:00Z"
+            ],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO stories (
+                id, universe_id, title, description, story_type, status, word_count,
+                last_edited_at, version, variation_group_id, variation_type, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                "story-chapter",
+                "universe-1",
+                "Opening Chapter",
+                "A chapter",
+                "chapter",
+                "draft",
+                0,
+                "2024-01-02T00:00:00Z",
+                1,
+                "vg-2",
+                "original",
+                "2024-01-01T00:00:00Z",
+                "2024-01-02T00:00:00Z"
+            ],
+        )
+        .unwrap();
+
+        run_migrations(&conn).unwrap();
+
+        let renamed_type: String = conn
+            .query_row(
+                "SELECT story_type FROM stories WHERE id = ?1",
+                params!["story-screenplay"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(renamed_type, "script");
+
+        let unchanged_type: String = conn
+            .query_row(
+                "SELECT story_type FROM stories WHERE id = ?1",
+                params!["story-chapter"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(unchanged_type, "chapter");
+
+        let schema_version: i32 = conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(schema_version, 3);
+
+        // Running migrations again at v3 must be a no-op.
+        run_migrations(&conn).unwrap();
     }
 }

@@ -11,7 +11,7 @@ import { useStoriesStore } from '@/features/stories/stores/useStoriesStore';
 import { STORY_TYPE_OPTIONS } from '@/shared/config/filter-options';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
 import { useToastStore } from '@/shared/stores/useToastStore';
-import type { StoryDetail, StoryType } from '@/types';
+import type { StoryType } from '@/types';
 import '@/design-system/tokens/colors/ink-and-paper.css';
 import '@/design-system/tokens/typography/newsreader-geist.css';
 import '@/design-system/tokens/icons/phosphor.css';
@@ -27,19 +27,17 @@ export function StorySettings() {
   const navigate = useNavigationStore((state) => state.navigate);
   const getStory = useStoriesStore((state) => state.getStory);
   const updateStory = useStoriesStore((state) => state.updateStory);
-  const showSuccess = useToastStore((state) => state.success);
-  const showError = useToastStore((state) => state.error);
+  const { success: showSuccess, error: showError } = useToastStore();
 
-  const [story, setStory] = useState<StoryDetail | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const [formData, setFormData] = useState({
-    title: '',
-    description: '',
-    storyType: 'novel' as StoryType,
-    targetWordCount: '',
-  });
+  const [formData, setFormData] = useState<{
+    title: string;
+    description: string;
+    storyType: StoryType;
+    targetWordCount: string;
+  } | null>(null);
 
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -54,7 +52,6 @@ export function StorySettings() {
       setIsLoading(true);
       try {
         const loadedStory = await getStory(storyId);
-        setStory(loadedStory);
         setFormData({
           title: loadedStory.title,
           description: loadedStory.description,
@@ -84,6 +81,22 @@ export function StorySettings() {
   const handleCancel = () => {
     handleBack();
   };
+
+  if (isLoading) {
+    return (
+      <div className="settings-page">
+        <div className="settings-page__loading">Loading story settings...</div>
+      </div>
+    );
+  }
+
+  if (!formData) {
+    return (
+      <div className="settings-page">
+        <div className="settings-page__error">Story not found</div>
+      </div>
+    );
+  }
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -127,22 +140,6 @@ export function StorySettings() {
       setIsSubmitting(false);
     }
   };
-
-  if (isLoading) {
-    return (
-      <div className="settings-page">
-        <div className="settings-page__loading">Loading story settings...</div>
-      </div>
-    );
-  }
-
-  if (!story) {
-    return (
-      <div className="settings-page">
-        <div className="settings-page__error">Story not found</div>
-      </div>
-    );
-  }
 
   return (
     <div className="settings-page option-1 typo-1 icons-1 button-2 input-5">

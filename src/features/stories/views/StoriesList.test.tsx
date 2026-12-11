@@ -197,7 +197,7 @@ describe('StoriesList - Filter UI', () => {
         'Poem',
         'Outline',
         'Treatment',
-        'Screenplay',
+        'Script',
       ];
 
       validOptions.forEach((option) => {
@@ -306,7 +306,7 @@ describe('StoriesList - Filter UI', () => {
         'poem',
         'outline',
         'treatment',
-        'screenplay',
+        'script',
       ];
 
       const actualValues = options.map((opt) => opt.value);

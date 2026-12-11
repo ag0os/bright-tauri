@@ -254,7 +254,7 @@ pub enum StoryType {
     Poem,
     Outline,
     Treatment,
-    Screenplay,
+    Script,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -356,10 +356,10 @@ mod tests {
     }
 
     #[test]
-    fn test_screenplay_story_type_serialization() {
-        let story_type = StoryType::Screenplay;
+    fn test_script_story_type_serialization() {
+        let story_type = StoryType::Script;
         let json = serde_json::to_string(&story_type).unwrap();
-        assert_eq!(json, "\"screenplay\"");
+        assert_eq!(json, "\"script\"");
 
         let deserialized: StoryType = serde_json::from_str(&json).unwrap();
         assert_eq!(story_type, deserialized);

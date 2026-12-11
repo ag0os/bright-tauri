@@ -38,7 +38,7 @@ const getStoryIcon = (type: StoryType): React.ReactNode => {
   const iconClass = 'icon icon-lg';
 
   switch (type) {
-    case 'screenplay':
+    case 'script':
       return <FilmStrip className={iconClass} />;
     case 'short-story':
       return <FileText className={iconClass} />;

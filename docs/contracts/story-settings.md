@@ -15,7 +15,7 @@ Coverage: unknown
 
 ### STORY-SETTINGS-001 The Story Type field offers exactly the backend's story types
 
-The Story Type field offers chapter, scene, short story, episode, poem, outline, treatment and screenplay, the backend's `StoryType` values, and no container type (novel, series, collection). It opens on the story's saved type.
+The Story Type field offers chapter, scene, short story, episode, poem, outline, treatment and script, the backend's `StoryType` values, and no container type (novel, series, collection). It opens on the story's saved type.
 
 Reason: The backend rejects any other value, so choosing a container type failed the whole save, including the title, description and target edits made with it.
 Kind: functional

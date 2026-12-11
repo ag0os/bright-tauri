@@ -60,7 +60,7 @@ const backendStoryTypes = [
   'poem',
   'outline',
   'treatment',
-  'screenplay',
+  'script',
 ];
 
 describe('StorySettings Contract', () => {

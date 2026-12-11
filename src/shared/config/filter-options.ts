@@ -41,7 +41,7 @@ export const STORY_TYPE_OPTIONS: { value: StoryType; label: string }[] = [
   { value: 'poem', label: 'Poem' },
   { value: 'outline', label: 'Outline' },
   { value: 'treatment', label: 'Treatment' },
-  { value: 'screenplay', label: 'Screenplay' },
+  { value: 'script', label: 'Script' },
 ] as const;
 
 // Story status filter options - derived from StoryStatus

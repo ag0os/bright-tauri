@@ -25,7 +25,7 @@ describe('CreateStoryModal', () => {
       ['poem', 'Poem'],
       ['outline', 'Outline'],
       ['treatment', 'Treatment'],
-      ['screenplay', 'Screenplay'],
+      ['script', 'Script'],
     ]);
     expect(field).toHaveValue('chapter');
   });
