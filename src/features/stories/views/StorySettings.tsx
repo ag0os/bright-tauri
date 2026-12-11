@@ -27,7 +27,8 @@ export function StorySettings() {
   const navigate = useNavigationStore((state) => state.navigate);
   const getStory = useStoriesStore((state) => state.getStory);
   const updateStory = useStoriesStore((state) => state.updateStory);
-  const { success: showSuccess, error: showError } = useToastStore();
+  const showSuccess = useToastStore((state) => state.success);
+  const showError = useToastStore((state) => state.error);
 
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
