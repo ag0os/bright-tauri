@@ -3,12 +3,58 @@
  */
 
 import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useContainersStore } from '@/features/containers/stores/useContainersStore';
 import { CreateStoryModal } from '@/features/stories/components/CreateStoryModal';
 import { useUniverseStore } from '@/features/universe/stores/useUniverseStore';
-import { mockTauriInvoke, renderWithProviders } from '@/test/utils';
+import { useContainerKindsStore } from '@/shared/stores/useContainerKindsStore';
+import { mockTauriInvoke, renderWithProviders, resetTauriMocks } from '@/test/utils';
 import type { Container, Universe } from '@/types';
+import type { ContainerKind } from '@/types/ContainerKind';
+
+const definedKinds: ContainerKind[] = [
+  {
+    id: 'novel',
+    label: 'Novel',
+    category: 'work',
+    partStoryType: 'chapter',
+    partLabel: 'Chapter',
+    partPluralLabel: 'Chapters',
+    preferredStoryType: null,
+    preferredContainerKind: null,
+  },
+  {
+    id: 'screenplay',
+    label: 'Screenplay',
+    category: 'work',
+    partStoryType: 'scene',
+    partLabel: 'Scene',
+    partPluralLabel: 'Scenes',
+    preferredStoryType: null,
+    preferredContainerKind: null,
+  },
+  {
+    id: 'series',
+    label: 'Series',
+    category: 'grouping',
+    partStoryType: null,
+    partLabel: null,
+    partPluralLabel: null,
+    preferredStoryType: 'episode',
+    preferredContainerKind: 'novel',
+  },
+  {
+    id: 'collection',
+    label: 'Collection',
+    category: 'grouping',
+    partStoryType: null,
+    partLabel: null,
+    partPluralLabel: null,
+    preferredStoryType: null,
+    preferredContainerKind: null,
+  },
+];
 
 const universe: Universe = {
   id: 'universe-1',
@@ -49,13 +95,28 @@ function container(
 const containers = [
   container('series-1', 'The Tides', 'series'),
   container('novel-1', 'Book One', 'novel', 'series-1'),
+  container('screenplay-1', 'Low Tide', 'screenplay'),
   container('collection-1', 'Harbor Sketches', 'collection'),
   container('novel-2', 'Inland', 'novel', null, 'universe-2'),
 ];
 
-const offeredLeaves = [
+const offeredForChapter = [
   ['', 'Standalone (no container)'],
+  ['series-1', 'The Tides'],
   ['novel-1', 'Book One'],
+  ['collection-1', 'Harbor Sketches'],
+];
+
+const offeredForScene = [
+  ['', 'Standalone (no container)'],
+  ['series-1', 'The Tides'],
+  ['screenplay-1', 'Low Tide'],
+  ['collection-1', 'Harbor Sketches'],
+];
+
+const offeredForShortStory = [
+  ['', 'Standalone (no container)'],
+  ['series-1', 'The Tides'],
   ['collection-1', 'Harbor Sketches'],
 ];
 
@@ -67,22 +128,37 @@ function containerOptions() {
 
 describe('CreateStoryModal Contract', () => {
   beforeEach(() => {
+    resetTauriMocks();
     useUniverseStore.setState({ currentUniverse: universe });
     useContainersStore.setState({ containers });
+    useContainerKindsStore.setState({ kinds: definedKinds, isLoading: false, error: null });
     mockTauriInvoke('list_containers', containers);
+    mockTauriInvoke('list_container_kinds', definedKinds);
   });
 
-  it('CREATE-STORY-001 the Container field offers Standalone and only leaf containers of the current universe', () => {
+  it('CREATE-STORY-001 offers Standalone, every grouping (even with child containers), and only works matching the chosen story type', async () => {
+    const user = userEvent.setup();
     renderWithProviders(<CreateStoryModal onClose={vi.fn()} />);
 
-    expect(containerOptions()).toEqual(offeredLeaves);
+    // Default story type is chapter: groupings + novels, no screenplays, no other-universe containers.
+    expect(containerOptions()).toEqual(offeredForChapter);
+
+    // Switching to scene offers groupings + screenplays, no novels.
+    const storyTypeField = screen.getByRole('combobox', { name: /story type/i });
+    await user.selectOptions(storyTypeField, 'scene');
+    expect(containerOptions()).toEqual(offeredForScene);
+
+    // Switching to short-story offers groupings only, no works.
+    await user.selectOptions(storyTypeField, 'short-story');
+    expect(containerOptions()).toEqual(offeredForShortStory);
   });
 
-  it('CREATE-STORY-001 containers loaded after the modal opens are filtered the same way', async () => {
+  it('CREATE-STORY-001 containers and kinds loaded after the modal opens are filtered the same way', async () => {
     useContainersStore.setState({ containers: [] });
+    useContainerKindsStore.setState({ kinds: [], isLoading: false, error: null });
     renderWithProviders(<CreateStoryModal onClose={vi.fn()} />);
 
-    await waitFor(() => expect(containerOptions()).toEqual(offeredLeaves));
+    await waitFor(() => expect(containerOptions()).toEqual(offeredForChapter));
   });
 
   it('CREATE-STORY-001 with no current universe only Standalone is offered', () => {

@@ -7,6 +7,7 @@
 import { create } from 'zustand';
 import { listContainerKinds } from '@/shared/api/containerKinds';
 import type { ContainerKind } from '@/types/ContainerKind';
+import type { StoryType } from '@/types/StoryType';
 
 interface ContainerKindsState {
   kinds: ContainerKind[];
@@ -39,6 +40,21 @@ export function orderContainerKinds(
     return [...kinds];
   }
   return [preferred, ...kinds.filter((kind) => kind.id !== preferredKindId)];
+}
+
+export function canContainerHoldStoryType(
+  kinds: readonly ContainerKind[],
+  containerType: string,
+  storyType: StoryType,
+): boolean {
+  const kind = findContainerKind(kinds, containerType);
+  if (!kind) {
+    return false;
+  }
+  if (kind.category === 'grouping') {
+    return true;
+  }
+  return kind.partStoryType === storyType;
 }
 
 export const useContainerKindsStore = create<ContainerKindsState>((set) => ({

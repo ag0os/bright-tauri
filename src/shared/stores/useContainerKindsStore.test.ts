@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { mockTauriInvoke, resetTauriMocks } from '@/test/utils';
 import type { ContainerKind } from '@/types/ContainerKind';
 import {
+  canContainerHoldStoryType,
   findContainerKind,
   getContainerKindLabel,
   orderContainerKinds,
@@ -163,5 +164,20 @@ describe('useContainerKindsStore', () => {
       'series',
       'collection',
     ]);
+  });
+
+  it('determines which container kinds can hold a given story type', () => {
+    expect(canContainerHoldStoryType(sampleKinds, 'series', 'episode')).toBe(true);
+    expect(canContainerHoldStoryType(sampleKinds, 'series', 'chapter')).toBe(true);
+    expect(canContainerHoldStoryType(sampleKinds, 'collection', 'script')).toBe(true);
+
+    expect(canContainerHoldStoryType(sampleKinds, 'novel', 'chapter')).toBe(true);
+    expect(canContainerHoldStoryType(sampleKinds, 'novel', 'scene')).toBe(false);
+
+    expect(canContainerHoldStoryType(sampleKinds, 'screenplay', 'scene')).toBe(true);
+    expect(canContainerHoldStoryType(sampleKinds, 'screenplay', 'chapter')).toBe(false);
+
+    expect(canContainerHoldStoryType(sampleKinds, 'unknown', 'chapter')).toBe(false);
+    expect(canContainerHoldStoryType([], 'novel', 'chapter')).toBe(false);
   });
 });

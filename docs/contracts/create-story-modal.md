@@ -13,10 +13,14 @@ Coverage: unknown
 
 ## Obligations
 
-### CREATE-STORY-001 The Container field offers Standalone and only leaf containers of the current universe
+### CREATE-STORY-001 The Container field offers Standalone and the containers of the current universe that can hold the chosen story type
 
-The Container field offers "Standalone (no container)" and the containers of the current universe that have no child containers. A container with child containers, or one from another universe, is not offered.
+The Container field offers "Standalone (no container)" and the containers of the current universe that can hold the chosen story type: every grouping (`series`, `collection`, including groupings that already have child containers), and a work (`novel`, `screenplay`) only when the chosen story type matches its part (`chapter` for a novel, `scene` for a screenplay). Containers from another universe, and works whose part does not match the chosen story type, are not offered.
 
-Reason: The backend rejects a story in a container with child containers (leaf protection), and the modal showed only "Failed to create story" with no reason. The containers store reloads only when empty, so another universe's containers could be offered too.
+Reason: Groupings accept containers and stories together, while works hold only their part type and the backend refuses anything else. Offering only compatible containers of the current universe prevents invalid selections and stale cross-universe lists.
 Kind: functional
-Proof: Test named CREATE-STORY-001 in `src/test/contract/create-story-modal.test.tsx`.
+Proof: Tests named CREATE-STORY-001 in `src/test/contract/create-story-modal.test.tsx`.
+
+## Decisions
+
+- [Stories inside containers design record](../design/stories-in-containers.md)

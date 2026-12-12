@@ -10,6 +10,10 @@ import { useContainersStore } from '@/features/containers/stores/useContainersSt
 import { useStoriesStore } from '@/features/stories/stores/useStoriesStore';
 import { useUniverseStore } from '@/features/universe/stores/useUniverseStore';
 import { STORY_TYPE_OPTIONS } from '@/shared/config/filter-options';
+import {
+  canContainerHoldStoryType,
+  useContainerKindsStore,
+} from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
 import type { StoryType } from '@/types';
 import '@/design-system/tokens/colors/ink-and-paper.css';
@@ -18,6 +22,7 @@ import '@/design-system/tokens/icons/phosphor.css';
 import '@/design-system/tokens/atoms/button/minimal-squared.css';
 import '@/design-system/tokens/atoms/input/filled-background.css';
 import '@/design-system/tokens/spacing.css';
+import '@/shared/components/FormModal.css';
 
 interface CreateStoryModalProps {
   onClose: () => void;
@@ -29,6 +34,7 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
   const currentUniverse = useUniverseStore((state) => state.currentUniverse);
   const { createStory } = useStoriesStore();
   const { containers } = useContainersStore();
+  const { kinds, error: kindsError, loadKinds } = useContainerKindsStore();
 
   const [formData, setFormData] = useState({
     title: '',
@@ -49,29 +55,49 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
     }
   }, [currentUniverse, containers.length]);
 
-  // Only leaf containers of this universe can hold a story; the backend rejects
-  // a story in a container that has child containers. The store may still hold
-  // another universe's list, since it reloads only when empty.
+  useEffect(() => {
+    if (kinds.length === 0) {
+      loadKinds();
+    }
+  }, [kinds.length, loadKinds]);
+
+  // Offer containers of the current universe that can hold the chosen story type:
+  // every grouping, and a work only when the chosen story type matches its part.
   const availableContainers = useMemo(
     () =>
       containers.filter(
         (container) =>
           container.universeId === currentUniverse?.id &&
-          !containers.some((other) => other.parentContainerId === container.id),
+          canContainerHoldStoryType(kinds, container.containerType, formData.storyType),
       ),
-    [containers, currentUniverse],
+    [containers, currentUniverse, kinds, formData.storyType],
   );
+
+  const generalError = errors.general || (kinds.length === 0 ? kindsError : null);
+
+  const handleStoryTypeChange = (nextStoryType: StoryType) => {
+    setFormData((prev) => {
+      if (containerId || !prev.containerId) {
+        return { ...prev, storyType: nextStoryType };
+      }
+      const selected = containers.find((container) => container.id === prev.containerId);
+      const stillValid =
+        selected !== undefined &&
+        canContainerHoldStoryType(kinds, selected.containerType, nextStoryType);
+      return {
+        ...prev,
+        storyType: nextStoryType,
+        containerId: stillValid ? prev.containerId : '',
+      };
+    });
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
 
-    // Validate
     const newErrors: Record<string, string> = {};
     if (!formData.title.trim()) {
       newErrors.title = 'Title is required';
-    }
-    if (!formData.description.trim()) {
-      newErrors.description = 'Description is required';
     }
 
     if (Object.keys(newErrors).length > 0) {
@@ -84,7 +110,6 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
       return;
     }
 
-    // Submit
     setIsSubmitting(true);
     setErrors({});
 
@@ -94,7 +119,6 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
         title: formData.title.trim(),
         description: formData.description.trim(),
         storyType: formData.storyType,
-        // Note: content is managed via DBV (versions/snapshots), not CreateStoryInput
         notes: null,
         outline: null,
         targetWordCount: formData.targetWordCount ? parseInt(formData.targetWordCount, 10) : null,
@@ -106,17 +130,15 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
           : null,
         color: null,
         seriesName: null,
-        containerId: formData.containerId || null, // null = standalone story
+        containerId: formData.containerId || null,
         variationType: null,
         parentVariationId: null,
       });
 
-      // Invalidate container children cache if story was added to container
       if (formData.containerId) {
         useContainersStore.getState().invalidateChildren(formData.containerId);
       }
 
-      // Navigate to story editor
       navigate({ screen: 'story-editor', storyId: story.id });
       onClose();
     } catch (error) {
@@ -132,20 +154,7 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
 
   return (
     <div
-      className="option-1 typo-1 icons-1 button-2 input-5"
-      style={{
-        position: 'fixed',
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        backgroundColor: 'rgba(0, 0, 0, 0.5)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 1000,
-        padding: 'var(--spacing-4)',
-      }}
+      className="form-modal-overlay option-1 typo-1 icons-1 button-2 input-5"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -155,46 +164,18 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
       aria-modal="true"
       aria-labelledby={titleId}
     >
-      <div
-        style={{
-          backgroundColor: 'var(--surface)',
-          borderRadius: '8px',
-          maxWidth: '600px',
-          width: '100%',
-          maxHeight: '90vh',
-          overflow: 'auto',
-          boxShadow: 'var(--shadow-xl)',
-        }}
-      >
+      <div className="form-modal-dialog">
         {/* Header */}
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            padding: 'var(--spacing-6)',
-            borderBottom: '1px solid var(--border)',
-          }}
-        >
+        <div className="form-modal-header">
           <div>
-            <h2
-              id={titleId}
-              style={{
-                fontFamily: 'var(--font-display)',
-                fontSize: 'var(--type-h3-size)',
-                fontWeight: 'var(--type-h3-weight)',
-                color: 'var(--fg1)',
-                margin: 0,
-              }}
-            >
-              Create New Story
+            <h2 id={titleId} className="form-modal-title">
+              Create story
             </h2>
           </div>
           <button
-            className="btn btn-ghost btn-sm"
+            className="btn btn-ghost btn-sm form-modal-close"
             onClick={onClose}
             aria-label="Close modal"
-            style={{ padding: 'var(--spacing-1)' }}
             type="button"
           >
             <X className="icon icon-base" />
@@ -203,27 +184,11 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
 
         {/* Form */}
         <form onSubmit={handleSubmit}>
-          <div
-            style={{
-              padding: 'var(--spacing-6)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 'var(--spacing-5)',
-            }}
-          >
+          <div className="form-modal-body">
             {/* General Error */}
-            {errors.general && (
-              <div
-                style={{
-                  padding: 'var(--spacing-3)',
-                  backgroundColor: 'var(--error-soft)',
-                  color: 'var(--error)',
-                  borderRadius: '4px',
-                  fontFamily: 'var(--font-body)',
-                  fontSize: 'var(--fs-sm)',
-                }}
-              >
-                {errors.general}
+            {generalError && (
+              <div role="alert" className="form-modal-error">
+                {generalError}
               </div>
             )}
 
@@ -235,19 +200,10 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
               <div className="input-wrapper">
                 <select
                   id="story-container"
-                  className="input-field input-base"
+                  className="input-field input-base form-modal-select"
                   value={formData.containerId}
                   onChange={(e) => setFormData({ ...formData, containerId: e.target.value })}
-                  disabled={!!containerId} // Disable if container was pre-selected
-                  style={{
-                    backgroundColor: 'var(--surface)',
-                    border: '1px solid var(--border)',
-                    borderRadius: '4px',
-                    padding: 'var(--spacing-2) var(--spacing-3)',
-                    fontFamily: 'var(--font-body)',
-                    fontSize: 'var(--fs-base)',
-                    color: 'var(--fg1)',
-                  }}
+                  disabled={!!containerId}
                 >
                   <option value="">Standalone (no container)</option>
                   {availableContainers.map((container) => (
@@ -263,26 +219,15 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
             {/* Story Type */}
             <div className="input-group input-5">
               <label className="input-label" htmlFor="story-type">
-                Story Type
+                Story type
                 <span className="required">*</span>
               </label>
               <div className="input-wrapper">
                 <select
                   id="story-type"
-                  className="input-field input-base"
+                  className="input-field input-base form-modal-select"
                   value={formData.storyType}
-                  onChange={(e) =>
-                    setFormData({ ...formData, storyType: e.target.value as StoryType })
-                  }
-                  style={{
-                    backgroundColor: 'var(--surface)',
-                    border: '1px solid var(--border)',
-                    borderRadius: '4px',
-                    padding: 'var(--spacing-2) var(--spacing-3)',
-                    fontFamily: 'var(--font-body)',
-                    fontSize: 'var(--fs-base)',
-                    color: 'var(--fg1)',
-                  }}
+                  onChange={(e) => handleStoryTypeChange(e.target.value as StoryType)}
                 >
                   {STORY_TYPE_OPTIONS.map((option) => (
                     <option key={option.value} value={option.value}>
@@ -314,33 +259,27 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
             </div>
 
             {/* Description */}
-            <div className={`input-group input-5 ${errors.description ? 'has-error' : ''}`}>
+            <div className="input-group input-5">
               <label className="input-label" htmlFor="story-description">
                 Description
-                <span className="required">*</span>
               </label>
               <div className="input-wrapper">
                 <textarea
                   id="story-description"
-                  className="input-field input-base"
+                  className="input-field input-base form-modal-textarea"
                   placeholder="Brief description of your story"
                   value={formData.description}
                   onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                   rows={3}
-                  required
-                  style={{
-                    resize: 'vertical',
-                    minHeight: '80px',
-                  }}
                 />
               </div>
-              {errors.description && <div className="input-helper">{errors.description}</div>}
+              <div className="input-helper">Optional description</div>
             </div>
 
             {/* Target Word Count */}
             <div className="input-group input-5">
               <label className="input-label" htmlFor="story-word-count">
-                Target Word Count
+                Target word count
               </label>
               <div className="input-wrapper">
                 <input
@@ -376,16 +315,7 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
           </div>
 
           {/* Footer */}
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'flex-end',
-              gap: 'var(--spacing-3)',
-              padding: 'var(--spacing-6)',
-              borderTop: '1px solid var(--border)',
-              backgroundColor: 'var(--bg)',
-            }}
-          >
+          <div className="form-modal-footer">
             <button
               type="button"
               className="btn btn-ghost btn-base"
@@ -395,7 +325,7 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
               Cancel
             </button>
             <button type="submit" className="btn btn-primary btn-base" disabled={isSubmitting}>
-              {isSubmitting ? 'Creating...' : 'Create Story'}
+              {isSubmitting ? 'Creating...' : 'Create story'}
             </button>
           </div>
         </form>

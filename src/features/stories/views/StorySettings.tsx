@@ -8,7 +8,9 @@
 import { ArrowLeft } from '@phosphor-icons/react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { useStoriesStore } from '@/features/stories/stores/useStoriesStore';
+import { getContainer } from '@/shared/api/containers';
 import { STORY_TYPE_OPTIONS } from '@/shared/config/filter-options';
+import { findContainerKind, useContainerKindsStore } from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
 import { useToastStore } from '@/shared/stores/useToastStore';
 import type { StoryType } from '@/types';
@@ -39,18 +41,22 @@ export function StorySettings() {
     storyType: StoryType;
     targetWordCount: string;
   } | null>(null);
+  const [lockedWorkPart, setLockedWorkPart] = useState<StoryType | null>(null);
+  const [containerLoadError, setContainerLoadError] = useState<string | null>(null);
 
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   // Extract story ID from route
   const storyId = currentRoute.screen === 'story-settings' ? currentRoute.storyId : null;
 
-  // Load story on mount
+  // Load story (and parent container + kinds when story belongs to a container) on mount
   useEffect(() => {
     if (!storyId) return;
 
     const loadStoryData = async () => {
       setIsLoading(true);
+      setLockedWorkPart(null);
+      setContainerLoadError(null);
       try {
         const loadedStory = await getStory(storyId);
         setFormData({
@@ -59,6 +65,32 @@ export function StorySettings() {
           storyType: loadedStory.storyType,
           targetWordCount: loadedStory.targetWordCount?.toString() || '',
         });
+
+        if (loadedStory.containerId) {
+          try {
+            const existingKinds = useContainerKindsStore.getState().kinds;
+            const [parentContainer, loadedKinds] = await Promise.all([
+              getContainer(loadedStory.containerId),
+              existingKinds.length > 0
+                ? Promise.resolve(existingKinds)
+                : useContainerKindsStore.getState().loadKinds(),
+            ]);
+
+            if (loadedKinds.length === 0) {
+              const kindsError = useContainerKindsStore.getState().error;
+              setContainerLoadError(kindsError || 'Failed to load container kinds');
+            } else {
+              const parentKind = findContainerKind(loadedKinds, parentContainer.containerType);
+              if (parentKind?.category === 'work' && parentKind.partStoryType) {
+                setLockedWorkPart(parentKind.partStoryType);
+              }
+            }
+          } catch (error) {
+            const message =
+              error instanceof Error ? error.message : 'Failed to load parent container';
+            setContainerLoadError(message);
+          }
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Failed to load story';
         showError(message);
@@ -74,7 +106,6 @@ export function StorySettings() {
     if (canGoBack()) {
       goBack();
     } else {
-      // Fallback to stories list if no history
       navigate({ screen: 'stories-list' });
     }
   };
@@ -99,16 +130,20 @@ export function StorySettings() {
     );
   }
 
+  const storyTypeOptions = containerLoadError
+    ? STORY_TYPE_OPTIONS.filter((option) => option.value === formData.storyType)
+    : lockedWorkPart
+      ? STORY_TYPE_OPTIONS.filter((option) => option.value === lockedWorkPart)
+      : STORY_TYPE_OPTIONS;
+
+  const generalError = errors.general || containerLoadError;
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
 
-    // Validate
     const newErrors: Record<string, string> = {};
     if (!formData.title.trim()) {
       newErrors.title = 'Title is required';
-    }
-    if (!formData.description.trim()) {
-      newErrors.description = 'Description is required';
     }
 
     if (Object.keys(newErrors).length > 0) {
@@ -121,7 +156,6 @@ export function StorySettings() {
       return;
     }
 
-    // Submit
     setIsSubmitting(true);
     setErrors({});
 
@@ -157,7 +191,7 @@ export function StorySettings() {
         </button>
 
         <div className="settings-page__header-content">
-          <h1 className="settings-page__title">Story Settings</h1>
+          <h1 className="settings-page__title">Story settings</h1>
           <p className="settings-page__subtitle">Edit story metadata</p>
         </div>
       </div>
@@ -167,12 +201,16 @@ export function StorySettings() {
         <form onSubmit={handleSubmit}>
           <div className="settings-page__form-fields">
             {/* General Error */}
-            {errors.general && <div className="settings-page__error-banner">{errors.general}</div>}
+            {generalError && (
+              <div role="alert" className="settings-page__error-banner">
+                {generalError}
+              </div>
+            )}
 
             {/* Story Type */}
             <div className="input-group input-5">
               <label className="input-label" htmlFor="story-type">
-                Story Type
+                Story type
                 <span className="required">*</span>
               </label>
               <div className="input-wrapper">
@@ -183,9 +221,9 @@ export function StorySettings() {
                   onChange={(e) =>
                     setFormData({ ...formData, storyType: e.target.value as StoryType })
                   }
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || !!containerLoadError}
                 >
-                  {STORY_TYPE_OPTIONS.map((option) => (
+                  {storyTypeOptions.map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
                     </option>
@@ -216,10 +254,9 @@ export function StorySettings() {
             </div>
 
             {/* Description */}
-            <div className={`input-group input-5 ${errors.description ? 'has-error' : ''}`}>
+            <div className="input-group input-5">
               <label className="input-label" htmlFor="story-description">
                 Description
-                <span className="required">*</span>
               </label>
               <div className="input-wrapper">
                 <textarea
@@ -230,20 +267,19 @@ export function StorySettings() {
                   onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                   rows={3}
                   disabled={isSubmitting}
-                  required
                   style={{
                     resize: 'vertical',
                     minHeight: '80px',
                   }}
                 />
               </div>
-              {errors.description && <div className="input-helper">{errors.description}</div>}
+              <div className="input-helper">Optional description</div>
             </div>
 
             {/* Target Word Count */}
             <div className="input-group input-5">
               <label className="input-label" htmlFor="story-word-count">
-                Target Word Count
+                Target word count
               </label>
               <div className="input-wrapper">
                 <input

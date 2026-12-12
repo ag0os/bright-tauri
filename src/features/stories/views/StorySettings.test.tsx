@@ -3,11 +3,22 @@
  * src/test/contract/story-settings.test.tsx.
  */
 
-import { screen } from '@testing-library/react';
+import { invoke } from '@tauri-apps/api/core';
+import { act, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { useContainerKindsStore } from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
 import { useToastStore } from '@/shared/stores/useToastStore';
-import { mockTauriInvoke, renderWithProviders } from '@/test/utils';
+import {
+  createMockContainer,
+  createMockStory,
+  createMockStoryDetail,
+  mockTauriInvoke,
+  renderWithProviders,
+  resetTauriMocks,
+} from '@/test/utils';
+import type { ContainerKind } from '@/types/ContainerKind';
 import { StorySettings } from './StorySettings';
 
 type ErrorEvents = 'uncaughtException' | 'unhandledRejection';
@@ -27,11 +38,37 @@ const record: Listener = (error) => {
   uncaught.push(error);
 };
 
+const definedKinds: ContainerKind[] = [
+  {
+    id: 'novel',
+    label: 'Novel',
+    category: 'work',
+    partStoryType: 'chapter',
+    partLabel: 'Chapter',
+    partPluralLabel: 'Chapters',
+    preferredStoryType: null,
+    preferredContainerKind: null,
+  },
+  {
+    id: 'series',
+    label: 'Series',
+    category: 'grouping',
+    partStoryType: null,
+    partLabel: null,
+    partPluralLabel: null,
+    preferredStoryType: 'episode',
+    preferredContainerKind: 'novel',
+  },
+];
+
 describe('StorySettings', () => {
   beforeEach(() => {
+    resetTauriMocks();
     useToastStore.setState({ toasts: [] });
+    useContainerKindsStore.setState({ kinds: [], isLoading: false, error: null });
     useNavigationStore.setState({
       currentRoute: { screen: 'story-settings', storyId: 'missing-story' },
+      history: [{ screen: 'stories-list' }],
     });
   });
 
@@ -54,5 +91,232 @@ describe('StorySettings', () => {
     expect(useToastStore.getState().toasts.some((toast) => toast.message === 'Not found')).toBe(
       true,
     );
+  });
+
+  it('saves without requiring a description and uses cached container kinds when already loaded', async () => {
+    const user = userEvent.setup();
+    useContainerKindsStore.setState({ kinds: definedKinds, isLoading: false, error: null });
+    const story = createMockStoryDetail({
+      id: 'story-1',
+      title: 'Chapter 1',
+      description: 'Old summary',
+      storyType: 'chapter',
+      containerId: 'novel-1',
+    });
+    const novel = createMockContainer({ id: 'novel-1', containerType: 'novel' });
+    mockTauriInvoke('get_story', story);
+    mockTauriInvoke('get_container', novel);
+    mockTauriInvoke('update_story', createMockStory({ id: 'story-1', description: '' }));
+    useNavigationStore.setState({
+      currentRoute: { screen: 'story-settings', storyId: 'story-1' },
+      history: [{ screen: 'stories-list' }],
+    });
+
+    renderWithProviders(<StorySettings />);
+
+    const descriptionInput = await screen.findByLabelText(/description/i);
+    expect(descriptionInput).not.toBeRequired();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: /story type/i })).not.toBeDisabled();
+    expect(invoke).toHaveBeenCalledWith('get_container', { id: 'novel-1' });
+    // Kinds were already cached, so list_container_kinds was not called.
+    expect(invoke).not.toHaveBeenCalledWith('list_container_kinds');
+
+    await user.clear(descriptionInput);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('update_story', {
+        id: 'story-1',
+        input: expect.objectContaining({
+          title: 'Chapter 1',
+          description: '',
+          storyType: 'chapter',
+          targetWordCount: 5000,
+        }),
+      }),
+    );
+  });
+
+  it('shows an error banner and locks Story type to the saved value if loading parent container fails', async () => {
+    const story = createMockStoryDetail({
+      id: 'story-2',
+      storyType: 'chapter',
+      containerId: 'novel-1',
+    });
+    mockTauriInvoke('get_story', story);
+    mockTauriInvoke('get_container', () => Promise.reject(new Error('Container lookup failed')));
+    mockTauriInvoke('list_container_kinds', definedKinds);
+    useNavigationStore.setState({
+      currentRoute: { screen: 'story-settings', storyId: 'story-2' },
+    });
+
+    const first = renderWithProviders(<StorySettings />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Container lookup failed');
+    const field = screen.getByRole('combobox', { name: /story type/i });
+    expect(field).toBeDisabled();
+    expect(
+      within(field)
+        .getAllByRole('option')
+        .map((option) => (option as HTMLOptionElement).value),
+    ).toEqual(['chapter']);
+    first.unmount();
+
+    // Non-Error rejection falls back to default message.
+    mockTauriInvoke('get_container', () => Promise.reject('raw container failure'));
+    const second = renderWithProviders(<StorySettings />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load parent container');
+    second.unmount();
+
+    // Failure loading container kinds also locks Story type and surfaces the kinds error.
+    useContainerKindsStore.setState({ kinds: [], isLoading: false, error: null });
+    mockTauriInvoke(
+      'get_container',
+      createMockContainer({ id: 'novel-1', containerType: 'novel' }),
+    );
+    mockTauriInvoke('list_container_kinds', () => Promise.reject(new Error('Kinds unavailable')));
+    const third = renderWithProviders(<StorySettings />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Kinds unavailable');
+    expect(screen.getByRole('combobox', { name: /story type/i })).toBeDisabled();
+    third.unmount();
+
+    // Empty kinds response with no error message falls back to default kinds error.
+    useContainerKindsStore.setState({ kinds: [], isLoading: false, error: null });
+    mockTauriInvoke('list_container_kinds', []);
+    renderWithProviders(<StorySettings />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load container kinds');
+    expect(screen.getByRole('combobox', { name: /story type/i })).toBeDisabled();
+  });
+
+  it('resets parent container restriction and errors when switching to another story, and handles unknown or partless kinds', async () => {
+    useContainerKindsStore.setState({ kinds: definedKinds, isLoading: false, error: null });
+    mockTauriInvoke(
+      'get_story',
+      createMockStoryDetail({ id: 'story-work', storyType: 'chapter', containerId: 'novel-1' }),
+    );
+    mockTauriInvoke(
+      'get_container',
+      createMockContainer({ id: 'novel-1', containerType: 'novel' }),
+    );
+    useNavigationStore.setState({
+      currentRoute: { screen: 'story-settings', storyId: 'story-work' },
+    });
+
+    renderWithProviders(<StorySettings />);
+    const initialField = await screen.findByRole('combobox', { name: /story type/i });
+    expect(within(initialField).getAllByRole('option')).toHaveLength(1);
+
+    // Switching to a container error story sets the alert.
+    mockTauriInvoke(
+      'get_story',
+      createMockStoryDetail({ id: 'story-err', storyType: 'chapter', containerId: 'broken-1' }),
+    );
+    mockTauriInvoke('get_container', () => Promise.reject(new Error('Broken parent')));
+    await act(async () => {
+      useNavigationStore.setState({
+        currentRoute: { screen: 'story-settings', storyId: 'story-err' },
+      });
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Broken parent');
+
+    // Switching to a standalone story clears both the work lock and the previous container error.
+    mockTauriInvoke(
+      'get_story',
+      createMockStoryDetail({ id: 'story-standalone', storyType: 'script', containerId: null }),
+    );
+    await act(async () => {
+      useNavigationStore.setState({
+        currentRoute: { screen: 'story-settings', storyId: 'story-standalone' },
+      });
+    });
+    const standaloneField = await screen.findByRole('combobox', { name: /story type/i });
+    await waitFor(() => expect(within(standaloneField).getAllByRole('option')).toHaveLength(8));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    // Unknown parent container kind does not crash and leaves all story types available.
+    mockTauriInvoke(
+      'get_story',
+      createMockStoryDetail({ id: 'story-unknown', storyType: 'poem', containerId: 'c-unknown' }),
+    );
+    mockTauriInvoke(
+      'get_container',
+      createMockContainer({ id: 'c-unknown', containerType: 'mystery' }),
+    );
+    await act(async () => {
+      useNavigationStore.setState({
+        currentRoute: { screen: 'story-settings', storyId: 'story-unknown' },
+      });
+    });
+    const unknownField = await screen.findByRole('combobox', { name: /story type/i });
+    await waitFor(() => expect(unknownField).toHaveValue('poem'));
+    expect(within(unknownField).getAllByRole('option')).toHaveLength(8);
+
+    // A work kind with null partStoryType does not lock options to empty.
+    useContainerKindsStore.setState({
+      kinds: [
+        {
+          id: 'partless-work',
+          label: 'Partless',
+          category: 'work',
+          partStoryType: null,
+          partLabel: null,
+          partPluralLabel: null,
+          preferredStoryType: null,
+          preferredContainerKind: null,
+        },
+      ],
+      isLoading: false,
+      error: null,
+    });
+    mockTauriInvoke(
+      'get_story',
+      createMockStoryDetail({ id: 'story-partless', storyType: 'outline', containerId: 'c-part' }),
+    );
+    mockTauriInvoke(
+      'get_container',
+      createMockContainer({ id: 'c-part', containerType: 'partless-work' }),
+    );
+    await act(async () => {
+      useNavigationStore.setState({
+        currentRoute: { screen: 'story-settings', storyId: 'story-partless' },
+      });
+    });
+    const partlessField = await screen.findByRole('combobox', { name: /story type/i });
+    await waitFor(() => expect(partlessField).toHaveValue('outline'));
+    expect(within(partlessField).getAllByRole('option')).toHaveLength(8);
+  });
+
+  it('waits until parent container and kinds finish loading before rendering the Story type field', async () => {
+    let resolveContainer!: (value: ReturnType<typeof createMockContainer>) => void;
+    const story = createMockStoryDetail({
+      id: 'story-3',
+      storyType: 'chapter',
+      containerId: 'novel-1',
+    });
+    mockTauriInvoke('get_story', story);
+    mockTauriInvoke(
+      'get_container',
+      () =>
+        new Promise((resolve) => {
+          resolveContainer = resolve;
+        }),
+    );
+    mockTauriInvoke('list_container_kinds', definedKinds);
+    useNavigationStore.setState({
+      currentRoute: { screen: 'story-settings', storyId: 'story-3' },
+    });
+
+    renderWithProviders(<StorySettings />);
+    expect(screen.getByText('Loading story settings...')).toBeInTheDocument();
+    await waitFor(() => expect(resolveContainer).toBeDefined());
+    expect(screen.getByText('Loading story settings...')).toBeInTheDocument();
+
+    resolveContainer(createMockContainer({ id: 'novel-1', containerType: 'novel' }));
+    const field = await screen.findByRole('combobox', { name: /story type/i });
+    expect(
+      within(field)
+        .getAllByRole('option')
+        .map((option) => (option as HTMLOptionElement).value),
+    ).toEqual(['chapter']);
   });
 });

@@ -5,51 +5,113 @@
 import { screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { StorySettings } from '@/features/stories/views/StorySettings';
+import { useContainerKindsStore } from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
-import { mockTauriInvoke, renderWithProviders } from '@/test/utils';
-import type { StoryDetail } from '@/types';
+import { mockTauriInvoke, renderWithProviders, resetTauriMocks } from '@/test/utils';
+import type { Container, StoryDetail } from '@/types';
+import type { ContainerKind } from '@/types/ContainerKind';
 
-const story: StoryDetail = {
-  id: 'story-1',
-  universeId: 'universe-1',
-  title: 'The Lighthouse',
-  description: 'A keeper and a storm',
-  createdAt: '2026-01-20T10:00:00Z',
-  updatedAt: '2026-01-20T10:00:00Z',
-  storyType: 'scene',
-  status: 'draft',
-  wordCount: 0,
-  targetWordCount: null,
-  notes: null,
-  outline: null,
-  order: null,
-  tags: null,
-  color: null,
-  favorite: null,
-  relatedElementIds: null,
-  containerId: null,
-  seriesName: null,
-  lastEditedAt: '2026-01-20T10:00:00Z',
-  version: 1,
-  variationGroupId: 'group-1',
-  variationType: 'original',
-  parentVariationId: null,
-  activeVersionId: 'version-1',
-  activeSnapshotId: 'snapshot-1',
-  activeVersion: {
-    id: 'version-1',
-    storyId: 'story-1',
-    name: 'Original',
+const definedKinds: ContainerKind[] = [
+  {
+    id: 'novel',
+    label: 'Novel',
+    category: 'work',
+    partStoryType: 'chapter',
+    partLabel: 'Chapter',
+    partPluralLabel: 'Chapters',
+    preferredStoryType: null,
+    preferredContainerKind: null,
+  },
+  {
+    id: 'screenplay',
+    label: 'Screenplay',
+    category: 'work',
+    partStoryType: 'scene',
+    partLabel: 'Scene',
+    partPluralLabel: 'Scenes',
+    preferredStoryType: null,
+    preferredContainerKind: null,
+  },
+  {
+    id: 'series',
+    label: 'Series',
+    category: 'grouping',
+    partStoryType: null,
+    partLabel: null,
+    partPluralLabel: null,
+    preferredStoryType: 'episode',
+    preferredContainerKind: 'novel',
+  },
+  {
+    id: 'collection',
+    label: 'Collection',
+    category: 'grouping',
+    partStoryType: null,
+    partLabel: null,
+    partPluralLabel: null,
+    preferredStoryType: null,
+    preferredContainerKind: null,
+  },
+];
+
+function makeStory(overrides: Partial<StoryDetail> = {}): StoryDetail {
+  return {
+    id: 'story-1',
+    universeId: 'universe-1',
+    title: 'The Lighthouse',
+    description: 'A keeper and a storm',
     createdAt: '2026-01-20T10:00:00Z',
     updatedAt: '2026-01-20T10:00:00Z',
-  },
-  activeSnapshot: {
-    id: 'snapshot-1',
-    versionId: 'version-1',
-    content: '',
+    storyType: 'scene',
+    status: 'draft',
+    wordCount: 0,
+    targetWordCount: null,
+    notes: null,
+    outline: null,
+    order: null,
+    tags: null,
+    color: null,
+    favorite: null,
+    relatedElementIds: null,
+    containerId: null,
+    seriesName: null,
+    lastEditedAt: '2026-01-20T10:00:00Z',
+    version: 1,
+    variationGroupId: 'group-1',
+    variationType: 'original',
+    parentVariationId: null,
+    activeVersionId: 'version-1',
+    activeSnapshotId: 'snapshot-1',
+    activeVersion: {
+      id: 'version-1',
+      storyId: 'story-1',
+      name: 'Original',
+      createdAt: '2026-01-20T10:00:00Z',
+      updatedAt: '2026-01-20T10:00:00Z',
+    },
+    activeSnapshot: {
+      id: 'snapshot-1',
+      versionId: 'version-1',
+      content: '',
+      createdAt: '2026-01-20T10:00:00Z',
+    },
+    ...overrides,
+  };
+}
+
+function makeContainer(id: string, containerType: string): Container {
+  return {
+    id,
+    universeId: 'universe-1',
+    parentContainerId: null,
+    containerType,
+    title: 'Container',
+    description: null,
+    order: 0,
     createdAt: '2026-01-20T10:00:00Z',
-  },
-};
+    updatedAt: '2026-01-20T10:00:00Z',
+  };
+}
 
 // The backend StoryType enum (src-tauri/src/models/story.rs), kebab-case.
 const backendStoryTypes = [
@@ -65,11 +127,15 @@ const backendStoryTypes = [
 
 describe('StorySettings Contract', () => {
   beforeEach(() => {
-    useNavigationStore.setState({ currentRoute: { screen: 'story-settings', storyId: story.id } });
-    mockTauriInvoke('get_story', story);
+    resetTauriMocks();
+    useContainerKindsStore.setState({ kinds: [], isLoading: false, error: null });
+    useNavigationStore.setState({ currentRoute: { screen: 'story-settings', storyId: 'story-1' } });
+    mockTauriInvoke('list_container_kinds', definedKinds);
   });
 
-  it('STORY-SETTINGS-001 the Story Type field offers exactly the backend story types', async () => {
+  it('STORY-SETTINGS-001 the Story Type field offers exactly the backend story types (with script in place of screenplay) for standalone stories', async () => {
+    mockTauriInvoke('get_story', makeStory({ storyType: 'scene', containerId: null }));
+
     renderWithProviders(<StorySettings />);
 
     const field = await screen.findByRole('combobox', { name: /story type/i });
@@ -79,5 +145,44 @@ describe('StorySettings Contract', () => {
 
     expect([...values].sort()).toEqual([...backendStoryTypes].sort());
     expect(field).toHaveValue('scene');
+  });
+
+  it('STORY-SETTINGS-001 for a story inside a work the Story Type field offers only the work part', async () => {
+    mockTauriInvoke('get_story', makeStory({ storyType: 'chapter', containerId: 'novel-1' }));
+    mockTauriInvoke('get_container', makeContainer('novel-1', 'novel'));
+
+    const novelView = renderWithProviders(<StorySettings />);
+    const novelField = await screen.findByRole('combobox', { name: /story type/i });
+    const novelValues = within(novelField)
+      .getAllByRole('option')
+      .map((option) => (option as HTMLOptionElement).value);
+    expect(novelValues).toEqual(['chapter']);
+    expect(novelField).toHaveValue('chapter');
+    novelView.unmount();
+
+    mockTauriInvoke('get_story', makeStory({ storyType: 'scene', containerId: 'screenplay-1' }));
+    mockTauriInvoke('get_container', makeContainer('screenplay-1', 'screenplay'));
+
+    renderWithProviders(<StorySettings />);
+    const screenplayField = await screen.findByRole('combobox', { name: /story type/i });
+    const screenplayValues = within(screenplayField)
+      .getAllByRole('option')
+      .map((option) => (option as HTMLOptionElement).value);
+    expect(screenplayValues).toEqual(['scene']);
+    expect(screenplayField).toHaveValue('scene');
+  });
+
+  it('STORY-SETTINGS-001 for a story inside a grouping the Story Type field offers all backend story types', async () => {
+    mockTauriInvoke('get_story', makeStory({ storyType: 'episode', containerId: 'series-1' }));
+    mockTauriInvoke('get_container', makeContainer('series-1', 'series'));
+
+    renderWithProviders(<StorySettings />);
+
+    const field = await screen.findByRole('combobox', { name: /story type/i });
+    const values = within(field)
+      .getAllByRole('option')
+      .map((option) => (option as HTMLOptionElement).value);
+    expect([...values].sort()).toEqual([...backendStoryTypes].sort());
+    expect(field).toHaveValue('episode');
   });
 });
