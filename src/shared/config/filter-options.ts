@@ -65,3 +65,21 @@ export const ELEMENT_TYPE_OPTIONS: { value: ElementType; label: string }[] = [
   { value: 'concept', label: 'Concept' },
   { value: 'custom', label: 'Custom' },
 ] as const;
+
+export function orderStoryTypeOptions(
+  preferredStoryType?: StoryType | null,
+): { value: StoryType; label: string }[] {
+  const preferred = STORY_TYPE_OPTIONS.find((option) => option.value === preferredStoryType);
+  if (!preferred) {
+    return STORY_TYPE_OPTIONS;
+  }
+  return [preferred, ...STORY_TYPE_OPTIONS.filter((option) => option.value !== preferred.value)];
+}
+
+export function getStoryTypeLabel(storyType: StoryType): string {
+  return STORY_TYPE_OPTIONS.find((option) => option.value === storyType)?.label ?? storyType;
+}
+
+export function getStoryStatusLabel(status: StoryStatus): string {
+  return STORY_STATUS_OPTIONS.find((option) => option.value === status)?.label ?? status;
+}

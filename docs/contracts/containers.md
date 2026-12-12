@@ -7,10 +7,15 @@ covers:
   - src-tauri/src/commands/container.rs
   - src-tauri/src/repositories/container.rs
   - src/shared/api/containerKinds.ts
+  - src/shared/api/containers.ts
+  - src/shared/api/stories.ts
   - src/shared/stores/useContainerKindsStore.ts
+  - src/shared/components/ContainerKindIcon.tsx
+  - src/shared/components/CreateStoryModal.tsx
   - src/features/containers/components/CreateContainerModal.tsx
   - src/features/containers/views/ContainerSettings.tsx
   - src/features/containers/components/ContainerCard.tsx
+  - src/features/containers/views/ContainerView.tsx
   - src/features/stories/views/StoriesList.tsx
 depends_on: []
 tests:
@@ -48,13 +53,29 @@ Reason: Authors group works, standalone stories, and nested groupings however fi
 Kind: functional
 Proof: Tests named `container_kinds_003_*` in `src-tauri/tests/contract/containers.rs`.
 
+### CONTAINER-VIEW-001 Inside a work the author has one action to add its part, which creates a part in that work
+
+Inside a work (`novel`, `screenplay`), the container screen offers a single add action named for its part (`"Add chapter"` for a novel, `"Add scene"` for a screenplay) and no `"Add container"` action. Activating it opens the shared story-creation dialog with the container fixed to that work and the story type fixed to its part; creating the part keeps the author on the container screen and shows the new part in the list.
+
+Reason: Works represent one cohesive document made of one kind of part, so a single add action matches how authors think about chapters in a novel or scenes in a screenplay without asking them to pick a type.
+Kind: functional
+Proof: Tests named `CONTAINER-VIEW-001` in `src/test/contract/containers.test.tsx`.
+
+### CONTAINER-VIEW-002 Inside a grouping the author has "Add story" and "Add container" and sees both lists; a series offers episodes and novels first, and nothing is hidden behind "More"
+
+Inside a grouping (`series`, `collection`), the container screen offers two buttons (`"Add story"` and `"Add container"`) with no dropdown menus on the buttons, and displays child containers and child stories as two lists. `"Add story"` opens the shared story-creation dialog with all eight story types in its Story type field (listing `Episode` first for a series); `"Add container"` opens the container creation dialog with all defined kinds in its Container type field (listing `Novel` first for a series). Nothing is hidden behind `"More"`. Creating either child keeps the author on the container screen and shows the new child.
+
+Reason: Authors group heterogeneous works, stories, and nested groupings together; separate clear actions with full type/kind fields keep both paths direct while surfacing the most common choices first in a series.
+Kind: functional
+Proof: Tests named `CONTAINER-VIEW-002` in `src/test/contract/containers.test.tsx`.
+
 ### CONTAINER-VIEW-003 Moving a story or a container up or down inside a container is kept after a restart
 
-Reordering child containers or child stories inside a container persists the updated order in SQLite so reloading the container or restarting the application returns both lists in the updated order (frontend reorder UI proof added in Step 8).
+Reordering child containers or child stories inside a container via the move up/down controls persists the updated order in SQLite so reloading the container or restarting the application returns both lists in the updated order.
 
 Reason: `reorder_container_children` previously looked up IDs only in the `containers` table, so reordering chapters or other stories inside a container failed with "Query returned no rows" and rolled back.
 Kind: functional
-Proof: Test named `container_view_003_reordering_containers_and_stories_persists_across_restart` in `src-tauri/tests/contract/containers.rs`.
+Proof: Backend persistence test named `container_view_003_reordering_containers_and_stories_persists_across_restart` in `src-tauri/tests/contract/containers.rs` and frontend UI test named `CONTAINER-VIEW-003` in `src/test/contract/containers.test.tsx`.
 
 ## Decisions
 

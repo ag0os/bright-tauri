@@ -5,7 +5,6 @@ export * from './api/snapshots';
 export * from './api/stories';
 export * from './api/versions';
 // Components
-export { CreateStoryModal } from './components/CreateStoryModal';
 export { DeleteStoryModal } from './components/DeleteStoryModal';
 export { StoryCard } from './components/StoryCard';
 export type { SaveState, UseAutoSaveOptions, UseAutoSaveReturn } from './hooks/useAutoSave';

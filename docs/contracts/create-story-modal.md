@@ -1,7 +1,8 @@
 ---
 component: create-story-modal
 covers:
-  - src/features/stories/components/CreateStoryModal.tsx
+  - src/shared/components/CreateStoryModal.tsx
+  - src/features/stories/views/StoriesList.tsx
 depends_on: []
 tests:
   - src/test/contract/create-story-modal.test.tsx

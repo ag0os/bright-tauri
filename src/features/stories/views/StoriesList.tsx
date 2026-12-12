@@ -9,11 +9,11 @@ import { useEffect, useState } from 'react';
 import { ContainerCard } from '@/features/containers/components/ContainerCard';
 import { CreateContainerModal } from '@/features/containers/components/CreateContainerModal';
 import { useContainersStore } from '@/features/containers/stores/useContainersStore';
-import { CreateStoryModal } from '@/features/stories/components/CreateStoryModal';
 import { DeleteStoryModal } from '@/features/stories/components/DeleteStoryModal';
 import { StoryCard } from '@/features/stories/components/StoryCard';
 import { useStoriesStore } from '@/features/stories/stores/useStoriesStore';
 import { useUniverseStore } from '@/features/universe/stores/useUniverseStore';
+import { CreateStoryModal } from '@/shared/components/CreateStoryModal';
 import { PageLayout } from '@/shared/components/PageLayout';
 import { STORY_TYPE_OPTIONS } from '@/shared/config/filter-options';
 import { useContainerKindsStore } from '@/shared/stores/useContainerKindsStore';
@@ -34,6 +34,7 @@ export function StoriesList() {
     isLoading,
     error,
     loadStories,
+    createStory,
     deleteStory,
     updateStory,
     filters,
@@ -45,10 +46,12 @@ export function StoriesList() {
   } = useStoriesStore();
 
   const {
+    containers,
     isLoading: containersLoading,
     error: containersError,
     loadContainers,
     deleteContainer,
+    invalidateChildren,
     filters: containerFilters,
     setFilter: setContainerFilter,
     getFilteredContainers,
@@ -470,7 +473,19 @@ export function StoriesList() {
       )}
 
       {/* Create Story Modal */}
-      {showCreateModal && <CreateStoryModal onClose={() => setShowCreateModal(false)} />}
+      {showCreateModal && (
+        <CreateStoryModal
+          universeId={currentUniverse?.id ?? null}
+          containers={containers}
+          onCreateStory={createStory}
+          onCreated={(story) => {
+            if (story.containerId) {
+              invalidateChildren(story.containerId);
+            }
+          }}
+          onClose={() => setShowCreateModal(false)}
+        />
+      )}
 
       {/* Delete Story Modal */}
       <DeleteStoryModal

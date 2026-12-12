@@ -6,8 +6,10 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useContainersStore } from '@/features/containers/stores/useContainersStore';
-import { CreateStoryModal } from '@/features/stories/components/CreateStoryModal';
+import { useStoriesStore } from '@/features/stories/stores/useStoriesStore';
+import { StoriesList } from '@/features/stories/views/StoriesList';
 import { useUniverseStore } from '@/features/universe/stores/useUniverseStore';
+import { CreateStoryModal } from '@/shared/components/CreateStoryModal';
 import { useContainerKindsStore } from '@/shared/stores/useContainerKindsStore';
 import { mockTauriInvoke, renderWithProviders, resetTauriMocks } from '@/test/utils';
 import type { Container, Universe } from '@/types';
@@ -129,16 +131,21 @@ function containerOptions() {
 describe('CreateStoryModal Contract', () => {
   beforeEach(() => {
     resetTauriMocks();
-    useUniverseStore.setState({ currentUniverse: universe });
+    useUniverseStore.setState({ currentUniverse: universe, universes: [universe] });
     useContainersStore.setState({ containers });
+    useStoriesStore.setState({ stories: [], isLoading: false, error: null });
     useContainerKindsStore.setState({ kinds: definedKinds, isLoading: false, error: null });
     mockTauriInvoke('list_containers', containers);
     mockTauriInvoke('list_container_kinds', definedKinds);
+    mockTauriInvoke('list_stories_by_universe', []);
+    mockTauriInvoke('list_universes', [universe]);
   });
 
   it('CREATE-STORY-001 offers Standalone, every grouping (even with child containers), and only works matching the chosen story type', async () => {
     const user = userEvent.setup();
-    renderWithProviders(<CreateStoryModal onClose={vi.fn()} />);
+    renderWithProviders(
+      <CreateStoryModal universeId={universe.id} containers={containers} onClose={vi.fn()} />,
+    );
 
     // Default story type is chapter: groupings + novels, no screenplays, no other-universe containers.
     expect(containerOptions()).toEqual(offeredForChapter);
@@ -154,17 +161,28 @@ describe('CreateStoryModal Contract', () => {
   });
 
   it('CREATE-STORY-001 containers and kinds loaded after the modal opens are filtered the same way', async () => {
-    useContainersStore.setState({ containers: [] });
     useContainerKindsStore.setState({ kinds: [], isLoading: false, error: null });
-    renderWithProviders(<CreateStoryModal onClose={vi.fn()} />);
+    renderWithProviders(<CreateStoryModal universeId={universe.id} onClose={vi.fn()} />);
 
     await waitFor(() => expect(containerOptions()).toEqual(offeredForChapter));
   });
 
   it('CREATE-STORY-001 with no current universe only Standalone is offered', () => {
-    useUniverseStore.setState({ currentUniverse: null });
-    renderWithProviders(<CreateStoryModal onClose={vi.fn()} />);
+    renderWithProviders(
+      <CreateStoryModal universeId={null} containers={containers} onClose={vi.fn()} />,
+    );
 
     expect(containerOptions()).toEqual([['', 'Standalone (no container)']]);
+  });
+
+  it('CREATE-STORY-001 holds when opened from StoriesList New Story button', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<StoriesList />);
+
+    await user.click(await screen.findByRole('button', { name: /new story/i }));
+
+    await waitFor(() => expect(containerOptions()).toEqual(offeredForChapter));
+    await user.selectOptions(screen.getByRole('combobox', { name: /story type/i }), 'scene');
+    expect(containerOptions()).toEqual(offeredForScene);
   });
 });

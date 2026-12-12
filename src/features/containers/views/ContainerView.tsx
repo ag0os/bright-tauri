@@ -1,8 +1,10 @@
 /**
  * ContainerView
  *
- * Displays details of a single container and manages its child containers and stories.
- * Provides navigation to child containers and stories, with reordering capabilities.
+ * Displays a single container and its children according to its container kind:
+ * - Works (novel, screenplay) hold only their part type and offer a single add action.
+ * - Groupings (series, collection) hold containers and stories together as two lists
+ *   and offer "Add story" and "Add container".
  */
 
 import {
@@ -11,21 +13,29 @@ import {
   CaretUp,
   CircleNotch,
   FileText,
-  FolderOpen,
   Gear,
   Plus,
 } from '@phosphor-icons/react';
 import { type KeyboardEvent, useEffect, useState } from 'react';
 import { CreateContainerModal } from '@/features/containers/components/CreateContainerModal';
 import { useContainersStore } from '@/features/containers/stores/useContainersStore';
+import { ContainerKindIcon } from '@/shared/components/ContainerKindIcon';
+import { CreateStoryModal } from '@/shared/components/CreateStoryModal';
 import { PageLayout } from '@/shared/components/PageLayout';
+import { getStoryStatusLabel, getStoryTypeLabel } from '@/shared/config/filter-options';
+import {
+  findContainerKind,
+  getContainerKindLabel,
+  useContainerKindsStore,
+} from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
-import type { Container, StorySummary } from '@/types';
+import type { Container, ContainerChildren, StorySummary } from '@/types';
 import '@/design-system/tokens/colors/ink-and-paper.css';
 import '@/design-system/tokens/typography/newsreader-geist.css';
 import '@/design-system/tokens/icons/phosphor.css';
 import '@/design-system/tokens/atoms/button/minimal-squared.css';
 import '@/design-system/tokens/spacing.css';
+import './ContainerView.css';
 
 interface ContainerViewProps {
   containerId: string;
@@ -57,31 +67,47 @@ export function ContainerView({ containerId }: ContainerViewProps) {
     childrenLoading,
   } = useContainersStore();
 
+  const { kinds, isLoading: kindsLoading, error: kindsError, loadKinds } = useContainerKindsStore();
+
   const [container, setContainer] = useState<Container | null>(null);
   const [isLoadingContainer, setIsLoadingContainer] = useState(true);
-  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showCreateContainerModal, setShowCreateContainerModal] = useState(false);
+  const [showCreateStoryModal, setShowCreateStoryModal] = useState(false);
 
-  // Load container and children on mount
+  // Load container and children whenever containerId changes
   useEffect(() => {
+    let cancelled = false;
+
     const loadData = async () => {
       setIsLoadingContainer(true);
+      setContainer(null);
       try {
         const loadedContainer = await getContainer(containerId);
+        if (cancelled) return;
         setContainer(loadedContainer);
-
-        // Load children
         await loadContainerChildren(containerId);
       } catch (err) {
         console.error('Failed to load container:', err);
       } finally {
-        setIsLoadingContainer(false);
+        if (!cancelled) {
+          setIsLoadingContainer(false);
+        }
       }
     };
 
     loadData();
+    return () => {
+      cancelled = true;
+    };
   }, [containerId, getContainer, loadContainerChildren]);
 
-  // Get children from store cache
+  // Ensure bundled container kinds are loaded
+  useEffect(() => {
+    if (kinds.length === 0) {
+      loadKinds();
+    }
+  }, [kinds.length, loadKinds]);
+
   const children = getContainerChildren(containerId);
   const isChildrenLoading = childrenLoading[containerId] || false;
 
@@ -101,105 +127,43 @@ export function ContainerView({ containerId }: ContainerViewProps) {
     navigate({ screen: 'story-editor', storyId: story.id });
   };
 
-  const handleMoveContainerUp = async (index: number) => {
-    if (!children || index === 0) return;
+  const handleMoveContainer = async (
+    currentChildren: ContainerChildren,
+    index: number,
+    delta: -1 | 1,
+  ) => {
+    const target = index + delta;
+    const containerIds = currentChildren.containers.map((c) => c.id);
+    const storyIds = currentChildren.stories.map((s) => s.id);
+    [containerIds[index], containerIds[target]] = [containerIds[target], containerIds[index]];
 
-    const containerIds = [...children.containers.map((c) => c.id)];
-    const storyIds = [...children.stories.map((s) => s.id)];
-
-    // Swap with previous
-    [containerIds[index], containerIds[index - 1]] = [containerIds[index - 1], containerIds[index]];
-
-    // Optimistic update handled by store, errors automatically rolled back
     await reorderChildren(containerId, containerIds, storyIds).catch(() => {
-      // Error is already set in store state and UI automatically reverted
+      // Error is stored in state and UI is reverted by the store
     });
   };
 
-  const handleMoveContainerDown = async (index: number) => {
-    if (!children || index === children.containers.length - 1) return;
+  const handleMoveStory = async (
+    currentChildren: ContainerChildren,
+    index: number,
+    delta: -1 | 1,
+  ) => {
+    const target = index + delta;
+    const containerIds = currentChildren.containers.map((c) => c.id);
+    const storyIds = currentChildren.stories.map((s) => s.id);
+    [storyIds[index], storyIds[target]] = [storyIds[target], storyIds[index]];
 
-    const containerIds = [...children.containers.map((c) => c.id)];
-    const storyIds = [...children.stories.map((s) => s.id)];
-
-    // Swap with next
-    [containerIds[index], containerIds[index + 1]] = [containerIds[index + 1], containerIds[index]];
-
-    // Optimistic update handled by store, errors automatically rolled back
     await reorderChildren(containerId, containerIds, storyIds).catch(() => {
-      // Error is already set in store state and UI automatically reverted
+      // Error is stored in state and UI is reverted by the store
     });
   };
 
-  const handleMoveStoryUp = async (index: number) => {
-    if (!children || index === 0) return;
-
-    const containerIds = [...children.containers.map((c) => c.id)];
-    const storyIds = [...children.stories.map((s) => s.id)];
-
-    // Swap with previous
-    [storyIds[index], storyIds[index - 1]] = [storyIds[index - 1], storyIds[index]];
-
-    // Optimistic update handled by store, errors automatically rolled back
-    await reorderChildren(containerId, containerIds, storyIds).catch(() => {
-      // Error is already set in store state and UI automatically reverted
-    });
-  };
-
-  const handleMoveStoryDown = async (index: number) => {
-    if (!children || index === children.stories.length - 1) return;
-
-    const containerIds = [...children.containers.map((c) => c.id)];
-    const storyIds = [...children.stories.map((s) => s.id)];
-
-    // Swap with next
-    [storyIds[index], storyIds[index + 1]] = [storyIds[index + 1], storyIds[index]];
-
-    // Optimistic update handled by store, errors automatically rolled back
-    await reorderChildren(containerId, containerIds, storyIds).catch(() => {
-      // Error is already set in store state and UI automatically reverted
-    });
-  };
-
-  if (isLoadingContainer) {
+  if (isLoadingContainer || (kindsLoading && kinds.length === 0)) {
     return (
       <PageLayout activeTab="stories" onTabChange={handleTabChange}>
-        <div
-          className="option-1 typo-1 icons-1"
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            height: '100%',
-            gap: 'var(--spacing-3)',
-          }}
-        >
-          <CircleNotch
-            className="icon icon-2xl"
-            style={{
-              color: 'var(--accent)',
-              animation: 'spin 1s linear infinite',
-            }}
-          />
-          <p
-            style={{
-              fontFamily: 'var(--font-body)',
-              fontSize: 'var(--fs-base)',
-              color: 'var(--fg2)',
-            }}
-          >
-            Loading container...
-          </p>
+        <div className="option-1 typo-1 icons-1 container-view-centered">
+          <CircleNotch className="icon icon-2xl container-view-spinner" />
+          <p className="container-view-loading-text">Loading container...</p>
         </div>
-        <style>
-          {`
-            @keyframes spin {
-              from { transform: rotate(0deg); }
-              to { transform: rotate(360deg); }
-            }
-          `}
-        </style>
       </PageLayout>
     );
   }
@@ -207,107 +171,72 @@ export function ContainerView({ containerId }: ContainerViewProps) {
   if (!container) {
     return (
       <PageLayout activeTab="stories" onTabChange={handleTabChange}>
-        <div
-          className="option-1 typo-1 icons-1"
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            height: '100%',
-            gap: 'var(--spacing-4)',
-          }}
-        >
-          <p
-            style={{
-              fontFamily: 'var(--font-body)',
-              fontSize: 'var(--fs-base)',
-              color: 'var(--error)',
-            }}
-          >
-            Container not found
-          </p>
+        <div className="option-1 typo-1 icons-1 button-2 container-view-centered">
+          <p className="container-view-not-found">Container not found</p>
           <button type="button" className="btn btn-primary btn-base" onClick={goBack}>
-            Go Back
+            Go back
           </button>
         </div>
       </PageLayout>
     );
   }
 
+  const currentKind = findContainerKind(kinds, container.containerType);
+  const kindLabel = getContainerKindLabel(kinds, container.containerType);
+  const isWork = currentKind?.category === 'work' && currentKind.partStoryType !== null;
+  const isGrouping = currentKind?.category === 'grouping';
+
+  const workAddLabel =
+    isWork && currentKind.partLabel ? `Add ${currentKind.partLabel.toLowerCase()}` : 'Add story';
+  const storiesHeading =
+    isWork && currentKind.partPluralLabel ? currentKind.partPluralLabel : 'Stories';
+  const emptyTitle =
+    isWork && currentKind.partPluralLabel
+      ? `No ${currentKind.partPluralLabel.toLowerCase()} yet`
+      : 'No items yet';
+  const emptyDescription =
+    isWork && currentKind.partLabel
+      ? `Start writing by adding your first ${currentKind.partLabel.toLowerCase()}.`
+      : 'Add a story or container to start organizing.';
+
+  const displayError =
+    error ||
+    (kinds.length === 0 ? kindsError : null) ||
+    (kinds.length > 0 && !currentKind
+      ? `Unknown container kind: ${container.containerType}`
+      : null);
+
   return (
     <PageLayout activeTab="stories" onTabChange={handleTabChange}>
-      <div
-        className="option-1 typo-1 icons-1 button-2"
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          height: '100%',
-          padding: 'var(--spacing-6)',
-        }}
-      >
+      <div className="option-1 typo-1 icons-1 button-2 container-view">
         {/* Header */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 'var(--spacing-4)',
-            marginBottom: 'var(--spacing-6)',
-          }}
-        >
-          {/* Back Button */}
+        <div className="container-view-header">
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
+            className="btn btn-ghost btn-sm container-view-back-btn"
             onClick={goBack}
+            aria-label="Back"
             title="Back"
-            style={{ padding: 'var(--spacing-2)' }}
           >
             <ArrowLeft className="icon icon-base" />
           </button>
 
-          {/* Title and Description */}
-          <div style={{ flex: 1 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-2)' }}>
-              <FolderOpen size={24} style={{ color: 'var(--accent)' }} />
-              <h1
-                style={{
-                  fontFamily: 'var(--font-display)',
-                  fontSize: 'var(--type-h2-size)',
-                  fontWeight: 'var(--type-h2-weight)',
-                  color: 'var(--fg1)',
-                  margin: 0,
-                }}
-              >
-                {container.title}
-              </h1>
+          <div className="container-view-heading-block">
+            <div className="container-view-title-row">
+              <ContainerKindIcon
+                kindId={container.containerType}
+                size={24}
+                className="container-view-kind-icon"
+              />
+              <h1 className="container-view-title">{container.title}</h1>
+              <span className="container-view-kind-pill">{kindLabel}</span>
             </div>
             {container.description && (
-              <p
-                style={{
-                  fontFamily: 'var(--font-body)',
-                  fontSize: 'var(--fs-base)',
-                  color: 'var(--fg2)',
-                  margin: 'var(--spacing-2) 0 0 0',
-                }}
-              >
-                {container.description}
-              </p>
+              <p className="container-view-description">{container.description}</p>
             )}
-            <p
-              style={{
-                fontFamily: 'var(--font-body)',
-                fontSize: 'var(--fs-sm)',
-                color: 'var(--fg2)',
-                margin: 'var(--spacing-1) 0 0 0',
-              }}
-            >
-              Type: {container.containerType}
-            </p>
           </div>
 
-          {/* Action Buttons */}
-          <div style={{ display: 'flex', gap: 'var(--spacing-2)' }}>
+          <div className="container-view-actions">
             <button
               type="button"
               className="btn btn-ghost btn-base"
@@ -317,151 +246,104 @@ export function ContainerView({ containerId }: ContainerViewProps) {
             >
               <Gear size={18} />
             </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-base"
-              onClick={() => setShowCreateModal(true)}
-            >
-              <Plus className="icon icon-base" />
-              Add Child
-            </button>
+            {isWork && (
+              <button
+                type="button"
+                className="btn btn-primary btn-base"
+                onClick={() => setShowCreateStoryModal(true)}
+              >
+                <Plus className="icon icon-base" />
+                {workAddLabel}
+              </button>
+            )}
+            {isGrouping && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-base"
+                  onClick={() => setShowCreateStoryModal(true)}
+                >
+                  <Plus className="icon icon-base" />
+                  Add story
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-base"
+                  onClick={() => setShowCreateContainerModal(true)}
+                >
+                  <Plus className="icon icon-base" />
+                  Add container
+                </button>
+              </>
+            )}
           </div>
         </div>
 
-        {/* Error State */}
-        {error && (
-          <div
-            style={{
-              padding: 'var(--spacing-4)',
-              backgroundColor: 'var(--error-soft)',
-              color: 'var(--error)',
-              borderRadius: '4px',
-              marginBottom: 'var(--spacing-6)',
-              fontFamily: 'var(--font-body)',
-              fontSize: 'var(--fs-sm)',
-            }}
-          >
-            {error}
+        {/* Error Callout */}
+        {displayError && (
+          <div role="alert" className="container-view-error">
+            {displayError}
           </div>
         )}
 
         {/* Loading Children */}
         {isChildrenLoading && (
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flex: 1,
-              gap: 'var(--spacing-3)',
-            }}
-          >
-            <CircleNotch
-              className="icon icon-2xl"
-              style={{
-                color: 'var(--accent)',
-                animation: 'spin 1s linear infinite',
-              }}
-            />
-            <p
-              style={{
-                fontFamily: 'var(--font-body)',
-                fontSize: 'var(--fs-base)',
-                color: 'var(--fg2)',
-              }}
-            >
-              Loading children...
-            </p>
+          <div className="container-view-centered">
+            <CircleNotch className="icon icon-2xl container-view-spinner" />
+            <p className="container-view-loading-text">Loading children...</p>
           </div>
         )}
 
-        {/* Children List */}
+        {/* Children Lists */}
         {!isChildrenLoading && children && (
-          <div style={{ flex: 1, overflow: 'auto' }}>
+          <div className="container-view-content">
             {/* Child Containers Section */}
             {children.containers.length > 0 && (
-              <div style={{ marginBottom: 'var(--spacing-6)' }}>
-                <h2
-                  style={{
-                    fontFamily: 'var(--font-display)',
-                    fontSize: 'var(--type-h3-size)',
-                    fontWeight: 'var(--type-h3-weight)',
-                    color: 'var(--fg1)',
-                    margin: '0 0 var(--spacing-4) 0',
-                  }}
-                >
+              <section className="container-view-section">
+                <h2 className="container-view-section-title">
                   Containers ({children.containers.length})
                 </h2>
-                <div
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 'var(--spacing-3)',
-                  }}
-                >
+                <div className="container-view-list">
                   {children.containers.map((childContainer, index) => (
                     /* biome-ignore lint/a11y/useSemanticElements: the row contains native move buttons, so a wrapper button would create invalid nested buttons */
                     <div
                       key={childContainer.id}
                       role="button"
                       tabIndex={0}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        padding: 'var(--spacing-4)',
-                        backgroundColor: 'var(--surface)',
-                        borderRadius: '4px',
-                        gap: 'var(--spacing-3)',
-                        cursor: 'pointer',
-                        transition: 'background-color 0.2s',
-                      }}
+                      className="container-view-row"
                       onClick={() => handleContainerClick(childContainer)}
                       onKeyDown={(event) => {
                         handleRowKeyDown(event, () => handleContainerClick(childContainer));
                       }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.backgroundColor = 'var(--surface-hover)';
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.backgroundColor = 'var(--surface)';
-                      }}
                     >
-                      <FolderOpen size={24} style={{ color: 'var(--accent)' }} />
-                      <div style={{ flex: 1 }}>
-                        <h3
-                          style={{
-                            fontFamily: 'var(--font-display)',
-                            fontSize: 'var(--fs-md)',
-                            fontWeight: 'var(--type-h4-weight)',
-                            color: 'var(--fg1)',
-                            margin: 0,
-                          }}
-                        >
-                          {childContainer.title}
-                        </h3>
+                      <ContainerKindIcon
+                        kindId={childContainer.containerType}
+                        size={22}
+                        className="container-view-row-icon"
+                      />
+                      <div className="container-view-row-main">
+                        <div className="container-view-row-header">
+                          <h3 className="container-view-row-title">{childContainer.title}</h3>
+                          <span className="container-view-row-badge">
+                            {getContainerKindLabel(kinds, childContainer.containerType)}
+                          </span>
+                        </div>
                         {childContainer.description && (
-                          <p
-                            style={{
-                              fontFamily: 'var(--font-body)',
-                              fontSize: 'var(--fs-sm)',
-                              color: 'var(--fg2)',
-                              margin: 'var(--spacing-1) 0 0 0',
-                            }}
-                          >
+                          <p className="container-view-row-description">
                             {childContainer.description}
                           </p>
                         )}
                       </div>
-                      <div style={{ display: 'flex', gap: 'var(--spacing-1)' }}>
+                      <div className="container-view-row-controls">
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"
                           onClick={(event) => {
                             event.stopPropagation();
-                            handleMoveContainerUp(index);
+                            handleMoveContainer(children, index, -1);
                           }}
                           disabled={index === 0}
+                          aria-label={`Move ${childContainer.title} up`}
                           title="Move up"
                         >
                           <CaretUp size={16} />
@@ -471,9 +353,10 @@ export function ContainerView({ containerId }: ContainerViewProps) {
                           className="btn btn-ghost btn-sm"
                           onClick={(event) => {
                             event.stopPropagation();
-                            handleMoveContainerDown(index);
+                            handleMoveContainer(children, index, 1);
                           }}
                           disabled={index === children.containers.length - 1}
+                          aria-label={`Move ${childContainer.title} down`}
                           title="Move down"
                         >
                           <CaretDown size={16} />
@@ -482,90 +365,56 @@ export function ContainerView({ containerId }: ContainerViewProps) {
                     </div>
                   ))}
                 </div>
-              </div>
+              </section>
             )}
 
             {/* Child Stories Section */}
             {children.stories.length > 0 && (
-              <div>
-                <h2
-                  style={{
-                    fontFamily: 'var(--font-display)',
-                    fontSize: 'var(--type-h3-size)',
-                    fontWeight: 'var(--type-h3-weight)',
-                    color: 'var(--fg1)',
-                    margin: '0 0 var(--spacing-4) 0',
-                  }}
-                >
-                  Stories ({children.stories.length})
+              <section className="container-view-section">
+                <h2 className="container-view-section-title">
+                  {storiesHeading} ({children.stories.length})
                 </h2>
-                <div
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 'var(--spacing-3)',
-                  }}
-                >
+                <div className="container-view-list">
                   {children.stories.map((story, index) => (
                     /* biome-ignore lint/a11y/useSemanticElements: the row contains native move buttons, so a wrapper button would create invalid nested buttons */
                     <div
                       key={story.id}
                       role="button"
                       tabIndex={0}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        padding: 'var(--spacing-4)',
-                        backgroundColor: 'var(--surface)',
-                        borderRadius: '4px',
-                        gap: 'var(--spacing-3)',
-                        cursor: 'pointer',
-                        transition: 'background-color 0.2s',
-                      }}
+                      className="container-view-row"
                       onClick={() => handleStoryClick(story)}
                       onKeyDown={(event) => {
                         handleRowKeyDown(event, () => handleStoryClick(story));
                       }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.backgroundColor = 'var(--surface-hover)';
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.backgroundColor = 'var(--surface)';
-                      }}
                     >
-                      <FileText size={24} style={{ color: 'var(--accent)' }} />
-                      <div style={{ flex: 1 }}>
-                        <h3
-                          style={{
-                            fontFamily: 'var(--font-display)',
-                            fontSize: 'var(--fs-md)',
-                            fontWeight: 'var(--type-h4-weight)',
-                            color: 'var(--fg1)',
-                            margin: 0,
-                          }}
-                        >
-                          {story.title}
-                        </h3>
-                        <p
-                          style={{
-                            fontFamily: 'var(--font-body)',
-                            fontSize: 'var(--fs-sm)',
-                            color: 'var(--fg2)',
-                            margin: 'var(--spacing-1) 0 0 0',
-                          }}
-                        >
-                          {story.wordCount.toLocaleString()} words · {story.status}
+                      <FileText size={22} className="container-view-row-icon" />
+                      <div className="container-view-row-main">
+                        <div className="container-view-row-header">
+                          <h3 className="container-view-row-title">{story.title}</h3>
+                          {!isWork && (
+                            <span className="container-view-row-badge">
+                              {getStoryTypeLabel(story.storyType)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="container-view-row-meta">
+                          <span className="container-view-word-count">
+                            {story.wordCount.toLocaleString()} words
+                          </span>
+                          <span>·</span>
+                          <span>{getStoryStatusLabel(story.status)}</span>
                         </p>
                       </div>
-                      <div style={{ display: 'flex', gap: 'var(--spacing-1)' }}>
+                      <div className="container-view-row-controls">
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"
                           onClick={(event) => {
                             event.stopPropagation();
-                            handleMoveStoryUp(index);
+                            handleMoveStory(children, index, -1);
                           }}
                           disabled={index === 0}
+                          aria-label={`Move ${story.title} up`}
                           title="Move up"
                         >
                           <CaretUp size={16} />
@@ -575,9 +424,10 @@ export function ContainerView({ containerId }: ContainerViewProps) {
                           className="btn btn-ghost btn-sm"
                           onClick={(event) => {
                             event.stopPropagation();
-                            handleMoveStoryDown(index);
+                            handleMoveStory(children, index, 1);
                           }}
                           disabled={index === children.stories.length - 1}
+                          aria-label={`Move ${story.title} down`}
                           title="Move down"
                         >
                           <CaretDown size={16} />
@@ -586,68 +436,79 @@ export function ContainerView({ containerId }: ContainerViewProps) {
                     </div>
                   ))}
                 </div>
-              </div>
+              </section>
             )}
 
             {/* Empty State */}
             {children.containers.length === 0 && children.stories.length === 0 && (
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  padding: 'var(--spacing-8)',
-                  gap: 'var(--spacing-4)',
-                  textAlign: 'center',
-                }}
-              >
-                <FolderOpen
-                  size={64}
-                  style={{
-                    color: 'var(--fg2)',
-                    opacity: 0.4,
-                  }}
+              <div className="container-view-empty">
+                <ContainerKindIcon
+                  kindId={container.containerType}
+                  size={48}
+                  className="container-view-empty-icon"
                 />
-                <h2
-                  style={{
-                    fontFamily: 'var(--font-display)',
-                    fontSize: 'var(--type-h3-size)',
-                    fontWeight: 'var(--type-h3-weight)',
-                    color: 'var(--fg1)',
-                    margin: 0,
-                  }}
-                >
-                  No children yet
-                </h2>
-                <p
-                  style={{
-                    fontFamily: 'var(--font-body)',
-                    fontSize: 'var(--fs-base)',
-                    color: 'var(--fg2)',
-                    maxWidth: '400px',
-                  }}
-                >
-                  Add child containers or stories to organize your content.
-                </p>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-lg"
-                  onClick={() => setShowCreateModal(true)}
-                >
-                  <Plus className="icon icon-base" />
-                  Add First Child
-                </button>
+                <h2 className="container-view-empty-title">{emptyTitle}</h2>
+                {(isWork || isGrouping) && (
+                  <p className="container-view-empty-body">{emptyDescription}</p>
+                )}
+                {isWork && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-base"
+                    onClick={() => setShowCreateStoryModal(true)}
+                  >
+                    <Plus className="icon icon-base" />
+                    {workAddLabel}
+                  </button>
+                )}
+                {isGrouping && (
+                  <div className="container-view-empty-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-base"
+                      onClick={() => setShowCreateStoryModal(true)}
+                    >
+                      <Plus className="icon icon-base" />
+                      Add story
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-base"
+                      onClick={() => setShowCreateContainerModal(true)}
+                    >
+                      <Plus className="icon icon-base" />
+                      Add container
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
         )}
       </div>
-      {showCreateModal && container && (
+
+      {showCreateStoryModal && (
+        <CreateStoryModal
+          universeId={container.universeId}
+          lockedContainer={{ id: container.id, title: container.title }}
+          fixedStoryType={isWork ? currentKind.partStoryType : null}
+          partLabel={isWork ? currentKind.partLabel : null}
+          preferredStoryType={isGrouping ? currentKind.preferredStoryType : null}
+          stayInContainer={true}
+          onCreated={() => {
+            loadContainerChildren(containerId);
+          }}
+          onClose={() => setShowCreateStoryModal(false)}
+        />
+      )}
+
+      {showCreateContainerModal && (
         <CreateContainerModal
           parentContainer={{ id: container.id, title: container.title }}
+          preferredKindId={isGrouping ? currentKind.preferredContainerKind : null}
+          stayInContainer={true}
           onClose={() => {
-            setShowCreateModal(false);
+            setShowCreateContainerModal(false);
             loadContainerChildren(containerId);
           }}
         />

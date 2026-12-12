@@ -5,9 +5,10 @@
  * Shows container type, child count, and leaf/non-leaf status.
  */
 
-import { Book, Books, FilmSlate, FolderOpen, Gear, Trash } from '@phosphor-icons/react';
+import { Gear, Trash } from '@phosphor-icons/react';
 import type React from 'react';
 import { useState } from 'react';
+import { ContainerKindIcon } from '@/shared/components/ContainerKindIcon';
 import {
   getContainerKindLabel,
   useContainerKindsStore,
@@ -27,24 +28,6 @@ interface ContainerCardProps {
   onClick: (container: Container) => void;
   onDelete: (container: Container) => void;
 }
-
-// Map container types to icons
-const getContainerIcon = (type: string): React.ReactNode => {
-  const iconClass = 'icon icon-lg';
-
-  switch (type) {
-    case 'novel':
-      return <Book className={iconClass} />;
-    case 'screenplay':
-      return <FilmSlate className={iconClass} />;
-    case 'series':
-      return <Books className={iconClass} />;
-    case 'collection':
-      return <FolderOpen className={iconClass} />;
-    default:
-      return <FolderOpen className={iconClass} />;
-  }
-};
 
 // Format timestamp as relative time
 const formatTimestamp = (timestamp: string): string => {
@@ -138,7 +121,7 @@ export function ContainerCard({ container, childCount, onClick, onDelete }: Cont
               alignItems: 'center',
             }}
           >
-            {getContainerIcon(container.containerType)}
+            <ContainerKindIcon kindId={container.containerType} className="icon icon-lg" />
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <h3

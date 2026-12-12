@@ -1,21 +1,21 @@
 /**
  * Create Story Modal
  *
- * Modal component for creating a new story with form validation and error handling.
+ * Shared modal component for creating a new story from either the Stories list
+ * or inside a container (work or grouping), with Ink & Paper styling.
  */
 
 import { X } from '@phosphor-icons/react';
 import { type FormEvent, useEffect, useMemo, useState } from 'react';
-import { useContainersStore } from '@/features/containers/stores/useContainersStore';
-import { useStoriesStore } from '@/features/stories/stores/useStoriesStore';
-import { useUniverseStore } from '@/features/universe/stores/useUniverseStore';
-import { STORY_TYPE_OPTIONS } from '@/shared/config/filter-options';
+import { listContainers } from '@/shared/api/containers';
+import { createStory as createStoryApi } from '@/shared/api/stories';
+import { orderStoryTypeOptions } from '@/shared/config/filter-options';
 import {
   canContainerHoldStoryType,
   useContainerKindsStore,
 } from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
-import type { StoryType } from '@/types';
+import type { Container, CreateStoryInput, StoryDetail, StoryType } from '@/types';
 import '@/design-system/tokens/colors/ink-and-paper.css';
 import '@/design-system/tokens/typography/newsreader-geist.css';
 import '@/design-system/tokens/icons/phosphor.css';
@@ -24,63 +24,108 @@ import '@/design-system/tokens/atoms/input/filled-background.css';
 import '@/design-system/tokens/spacing.css';
 import '@/shared/components/FormModal.css';
 
-interface CreateStoryModalProps {
+export interface CreateStoryModalProps {
   onClose: () => void;
-  containerId?: string; // If provided, story will be created in this container
+  universeId: string | null;
+  containers?: Container[];
+  lockedContainer?: {
+    id: string;
+    title: string;
+  };
+  fixedStoryType?: StoryType | null;
+  partLabel?: string | null;
+  preferredStoryType?: StoryType | null;
+  stayInContainer?: boolean;
+  onCreateStory?: (input: CreateStoryInput) => Promise<StoryDetail>;
+  onCreated?: (story: StoryDetail) => void;
 }
 
-export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps) {
+export function CreateStoryModal({
+  onClose,
+  universeId,
+  containers,
+  lockedContainer,
+  fixedStoryType = null,
+  partLabel = null,
+  preferredStoryType = null,
+  stayInContainer = false,
+  onCreateStory,
+  onCreated,
+}: CreateStoryModalProps) {
   const navigate = useNavigationStore((state) => state.navigate);
-  const currentUniverse = useUniverseStore((state) => state.currentUniverse);
-  const { createStory } = useStoriesStore();
-  const { containers } = useContainersStore();
   const { kinds, error: kindsError, loadKinds } = useContainerKindsStore();
+
+  const storyTypeOptions = useMemo(
+    () => orderStoryTypeOptions(preferredStoryType),
+    [preferredStoryType],
+  );
+  const initialStoryType = fixedStoryType ?? storyTypeOptions[0].value;
 
   const [formData, setFormData] = useState({
     title: '',
     description: '',
-    storyType: 'chapter' as StoryType,
-    containerId: containerId || '', // Empty string means standalone
+    storyType: initialStoryType,
+    containerId: '',
     targetWordCount: '',
     tags: '',
   });
 
+  const [loadedContainers, setLoadedContainers] = useState<Container[]>([]);
+  const [containersError, setContainersError] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Load containers on mount if universe is selected
+  // Load containers when creating from outside a locked container and none were supplied.
   useEffect(() => {
-    if (currentUniverse && containers.length === 0) {
-      useContainersStore.getState().loadContainers(currentUniverse.id);
+    if (containers !== undefined || lockedContainer || !universeId) {
+      return;
     }
-  }, [currentUniverse, containers.length]);
+    let cancelled = false;
+    setContainersError(null);
+    listContainers(universeId)
+      .then((result) => {
+        if (!cancelled) {
+          setLoadedContainers(result);
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setContainersError(error instanceof Error ? error.message : 'Failed to load containers');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [containers, lockedContainer, universeId]);
 
   useEffect(() => {
-    if (kinds.length === 0) {
+    if (!lockedContainer && kinds.length === 0) {
       loadKinds();
     }
-  }, [kinds.length, loadKinds]);
+  }, [lockedContainer, kinds.length, loadKinds]);
+
+  const resolvedContainers = containers ?? loadedContainers;
 
   // Offer containers of the current universe that can hold the chosen story type:
   // every grouping, and a work only when the chosen story type matches its part.
   const availableContainers = useMemo(
     () =>
-      containers.filter(
+      resolvedContainers.filter(
         (container) =>
-          container.universeId === currentUniverse?.id &&
+          container.universeId === universeId &&
           canContainerHoldStoryType(kinds, container.containerType, formData.storyType),
       ),
-    [containers, currentUniverse, kinds, formData.storyType],
+    [resolvedContainers, universeId, kinds, formData.storyType],
   );
 
-  const generalError = errors.general || (kinds.length === 0 ? kindsError : null);
+  const generalError =
+    errors.general ||
+    (!lockedContainer && kinds.length === 0 ? kindsError : null) ||
+    (!lockedContainer ? containersError : null);
 
   const handleStoryTypeChange = (nextStoryType: StoryType) => {
     setFormData((prev) => {
-      if (containerId || !prev.containerId) {
-        return { ...prev, storyType: nextStoryType };
-      }
-      const selected = containers.find((container) => container.id === prev.containerId);
+      const selected = resolvedContainers.find((container) => container.id === prev.containerId);
       const stillValid =
         selected !== undefined &&
         canContainerHoldStoryType(kinds, selected.containerType, nextStoryType);
@@ -105,7 +150,7 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
       return;
     }
 
-    if (!currentUniverse) {
+    if (!universeId) {
       setErrors({ general: 'No universe selected' });
       return;
     }
@@ -113,12 +158,14 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
     setIsSubmitting(true);
     setErrors({});
 
+    const persistStory = onCreateStory ?? createStoryApi;
+
     try {
-      const story = await createStory({
-        universeId: currentUniverse.id,
+      const story = await persistStory({
+        universeId,
         title: formData.title.trim(),
         description: formData.description.trim(),
-        storyType: formData.storyType,
+        storyType: fixedStoryType ?? formData.storyType,
         notes: null,
         outline: null,
         targetWordCount: formData.targetWordCount ? parseInt(formData.targetWordCount, 10) : null,
@@ -130,16 +177,15 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
           : null,
         color: null,
         seriesName: null,
-        containerId: formData.containerId || null,
+        containerId: lockedContainer ? lockedContainer.id : formData.containerId || null,
         variationType: null,
         parentVariationId: null,
       });
 
-      if (formData.containerId) {
-        useContainersStore.getState().invalidateChildren(formData.containerId);
+      onCreated?.(story);
+      if (!stayInContainer) {
+        navigate({ screen: 'story-editor', storyId: story.id });
       }
-
-      navigate({ screen: 'story-editor', storyId: story.id });
       onClose();
     } catch (error) {
       console.error('Failed to create story:', error);
@@ -150,7 +196,15 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
     }
   };
 
+  const actionLabel =
+    fixedStoryType && partLabel
+      ? `Add ${partLabel.toLowerCase()}`
+      : lockedContainer
+        ? 'Add story'
+        : 'Create story';
+
   const titleId = 'create-story-modal-title';
+  const descriptionId = lockedContainer ? 'create-story-modal-description' : undefined;
 
   return (
     <div
@@ -163,14 +217,20 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
+      aria-describedby={descriptionId}
     >
       <div className="form-modal-dialog">
         {/* Header */}
         <div className="form-modal-header">
           <div>
             <h2 id={titleId} className="form-modal-title">
-              Create story
+              {actionLabel}
             </h2>
+            {lockedContainer && (
+              <p id={descriptionId} className="form-modal-subtitle">
+                In {lockedContainer.title}
+              </p>
+            )}
           </div>
           <button
             className="btn btn-ghost btn-sm form-modal-close"
@@ -192,51 +252,54 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
               </div>
             )}
 
-            {/* Container Selection (optional) */}
-            <div className="input-group input-5">
-              <label className="input-label" htmlFor="story-container">
-                Container
-              </label>
-              <div className="input-wrapper">
-                <select
-                  id="story-container"
-                  className="input-field input-base form-modal-select"
-                  value={formData.containerId}
-                  onChange={(e) => setFormData({ ...formData, containerId: e.target.value })}
-                  disabled={!!containerId}
-                >
-                  <option value="">Standalone (no container)</option>
-                  {availableContainers.map((container) => (
-                    <option key={container.id} value={container.id}>
-                      {container.title}
-                    </option>
-                  ))}
-                </select>
+            {/* Container Selection (when creating outside a locked container) */}
+            {!lockedContainer && (
+              <div className="input-group input-5">
+                <label className="input-label" htmlFor="story-container">
+                  Container
+                </label>
+                <div className="input-wrapper">
+                  <select
+                    id="story-container"
+                    className="input-field input-base form-modal-select"
+                    value={formData.containerId}
+                    onChange={(e) => setFormData({ ...formData, containerId: e.target.value })}
+                  >
+                    <option value="">Standalone (no container)</option>
+                    {availableContainers.map((container) => (
+                      <option key={container.id} value={container.id}>
+                        {container.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="input-helper">Optional: Add story to a container</div>
               </div>
-              <div className="input-helper">Optional: Add story to a container</div>
-            </div>
+            )}
 
-            {/* Story Type */}
-            <div className="input-group input-5">
-              <label className="input-label" htmlFor="story-type">
-                Story type
-                <span className="required">*</span>
-              </label>
-              <div className="input-wrapper">
-                <select
-                  id="story-type"
-                  className="input-field input-base form-modal-select"
-                  value={formData.storyType}
-                  onChange={(e) => handleStoryTypeChange(e.target.value as StoryType)}
-                >
-                  {STORY_TYPE_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
+            {/* Story Type (hidden when fixed to a work's part) */}
+            {!fixedStoryType && (
+              <div className="input-group input-5">
+                <label className="input-label" htmlFor="story-type">
+                  Story type
+                  <span className="required">*</span>
+                </label>
+                <div className="input-wrapper">
+                  <select
+                    id="story-type"
+                    className="input-field input-base form-modal-select"
+                    value={formData.storyType}
+                    onChange={(e) => handleStoryTypeChange(e.target.value as StoryType)}
+                  >
+                    {storyTypeOptions.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Title */}
             <div className={`input-group input-5 ${errors.title ? 'has-error' : ''}`}>
@@ -325,7 +388,7 @@ export function CreateStoryModal({ onClose, containerId }: CreateStoryModalProps
               Cancel
             </button>
             <button type="submit" className="btn btn-primary btn-base" disabled={isSubmitting}>
-              {isSubmitting ? 'Creating...' : 'Create story'}
+              {isSubmitting ? 'Creating...' : actionLabel}
             </button>
           </div>
         </form>

@@ -101,7 +101,9 @@ const mockUniverse: Universe = {
 describe('StoriesList - Filter UI', () => {
   let mockNavigate: ReturnType<typeof vi.fn>;
   let mockLoadStories: ReturnType<typeof vi.fn>;
+  let mockCreateStory: ReturnType<typeof vi.fn>;
   let mockLoadContainers: ReturnType<typeof vi.fn>;
+  let mockInvalidateChildren: ReturnType<typeof vi.fn>;
   let mockSetFilter: ReturnType<typeof vi.fn>;
   let mockSetSorting: ReturnType<typeof vi.fn>;
   let mockDeleteStory: ReturnType<typeof vi.fn>;
@@ -148,7 +150,9 @@ describe('StoriesList - Filter UI', () => {
     // Setup mock functions
     mockNavigate = vi.fn();
     mockLoadStories = vi.fn();
+    mockCreateStory = vi.fn();
     mockLoadContainers = vi.fn();
+    mockInvalidateChildren = vi.fn();
     mockSetFilter = vi.fn();
     mockSetSorting = vi.fn();
     mockDeleteStory = vi.fn();
@@ -191,6 +195,7 @@ describe('StoriesList - Filter UI', () => {
           isLoading: false,
           error: null,
           loadStories: mockLoadStories,
+          createStory: mockCreateStory,
           deleteStory: mockDeleteStory,
           updateStory: mockUpdateStory,
           filters: {
@@ -216,6 +221,7 @@ describe('StoriesList - Filter UI', () => {
           error: null,
           loadContainers: mockLoadContainers,
           deleteContainer: mockDeleteContainer,
+          invalidateChildren: mockInvalidateChildren,
           filters: {
             containerType: null,
             searchQuery: '',
@@ -416,6 +422,72 @@ describe('StoriesList - Filter UI', () => {
         'title',
         'Create a container',
       );
+    });
+
+    it('opens the shared CreateStoryModal and invalidates container children when creating inside a container', async () => {
+      const user = userEvent.setup();
+      const series = {
+        id: 'series-1',
+        universeId: mockUniverse.id,
+        parentContainerId: null,
+        containerType: 'series',
+        title: 'The Tides',
+        description: null,
+        order: 0,
+        createdAt: '2026-01-20T10:00:00Z',
+        updatedAt: '2026-01-20T10:00:00Z',
+      };
+      mockCreateStory.mockResolvedValue({
+        id: 'story-new',
+        universeId: mockUniverse.id,
+        title: 'Episode One',
+        description: '',
+        storyType: 'chapter',
+        containerId: 'series-1',
+      });
+      (useContainersStore as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+        (selector: (state: unknown) => unknown) => {
+          const state = {
+            containers: [series],
+            isLoading: false,
+            error: null,
+            loadContainers: mockLoadContainers,
+            deleteContainer: mockDeleteContainer,
+            invalidateChildren: mockInvalidateChildren,
+            filters: { containerType: null, searchQuery: '' },
+            setFilter: mockSetContainerFilter,
+            getFilteredContainers: mockGetFilteredContainers,
+          };
+          return selector ? selector(state) : state;
+        },
+      );
+
+      renderWithProviders(<StoriesList />);
+
+      await user.click(await screen.findByRole('button', { name: /new story/i }));
+      await user.selectOptions(screen.getByRole('combobox', { name: /container/i }), 'series-1');
+      await user.type(screen.getByLabelText(/title/i), 'Episode One');
+      await user.click(screen.getByRole('button', { name: 'Create story' }));
+
+      await waitFor(() => expect(mockCreateStory).toHaveBeenCalledTimes(1));
+      expect(mockInvalidateChildren).toHaveBeenCalledWith('series-1');
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      // Standalone creation does not invalidate container children.
+      mockInvalidateChildren.mockClear();
+      mockCreateStory.mockResolvedValue({
+        id: 'story-standalone',
+        universeId: mockUniverse.id,
+        title: 'Alone',
+        description: '',
+        storyType: 'chapter',
+        containerId: null,
+      });
+      await user.click(screen.getByRole('button', { name: /new story/i }));
+      await user.type(screen.getByLabelText(/title/i), 'Alone');
+      await user.click(screen.getByRole('button', { name: 'Create story' }));
+      await waitFor(() => expect(mockCreateStory).toHaveBeenCalledTimes(2));
+      expect(mockInvalidateChildren).not.toHaveBeenCalled();
     });
   });
 
@@ -628,6 +700,7 @@ describe('StoriesList - Filter UI', () => {
 
   describe('Edge Cases', () => {
     it('handles missing universe gracefully', async () => {
+      const user = userEvent.setup();
       // Mock universe as null
       (useUniverseStore as unknown as ReturnType<typeof vi.fn>).mockImplementation(
         (selector: (state: unknown) => unknown) => {
@@ -643,12 +716,14 @@ describe('StoriesList - Filter UI', () => {
 
       renderWithProviders(<StoriesList />);
 
-      // Should not crash - filters should still render
+      // Should not crash - filters should still render and opening New Story works safely.
       await waitFor(() => {
         expect(screen.getByRole('heading', { name: 'Stories' })).toBeInTheDocument();
       });
 
       expect(screen.getByPlaceholderText('Search stories and containers...')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: /new story/i }));
+      expect(screen.getByRole('dialog', { name: 'Create story' })).toBeInTheDocument();
     });
 
     it('renders filters even when loading', async () => {
