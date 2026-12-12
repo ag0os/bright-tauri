@@ -2,7 +2,7 @@
  * Container Card Component
  *
  * Reusable card component for displaying a container in the list view.
- * Shows container type, child count, and leaf/non-leaf status.
+ * Shows container kind, child count, and updated timestamp.
  */
 
 import { Gear, Trash } from '@phosphor-icons/react';
