@@ -213,21 +213,23 @@ impl StoryRepository {
 
         if let Some(ref new_story_type) = input.story_type {
             let existing = Self::find_by_id(db, id)?;
-            if let Some(ref container_id) = existing.container_id {
-                let container = ContainerRepository::find_by_id(db, container_id)?;
-                if let Some(kind) = find_container_kind(&container.container_type) {
-                    if kind.category == ContainerKindCategory::Work
-                        && Some(new_story_type.clone()) != kind.part_story_type
-                    {
-                        let part_label = kind
-                            .part_label
-                            .as_deref()
-                            .unwrap_or("its part")
-                            .to_lowercase();
-                        return Err(rusqlite::Error::InvalidParameterName(format!(
-                            "A story inside a {} must be a {}.",
-                            kind.label, part_label
-                        )));
+            if existing.story_type != *new_story_type {
+                if let Some(ref container_id) = existing.container_id {
+                    let container = ContainerRepository::find_by_id(db, container_id)?;
+                    if let Some(kind) = find_container_kind(&container.container_type) {
+                        if kind.category == ContainerKindCategory::Work
+                            && Some(new_story_type.clone()) != kind.part_story_type
+                        {
+                            let part_label = kind
+                                .part_label
+                                .as_deref()
+                                .unwrap_or("its part")
+                                .to_lowercase();
+                            return Err(rusqlite::Error::InvalidParameterName(format!(
+                                "A story inside a {} must be a {}.",
+                                kind.label, part_label
+                            )));
+                        }
                     }
                 }
             }
@@ -999,5 +1001,67 @@ mod tests {
         )
         .unwrap();
         assert_eq!(standalone.order, Some(0));
+    }
+
+    #[test]
+    fn test_update_story_allows_unchanged_type_for_legacy_story_in_work() {
+        let (db, _temp_dir) = setup_test_db();
+
+        db.execute(
+            "INSERT INTO containers (id, universe_id, parent_container_id, container_type, title, description, \"order\", created_at, updated_at)
+             VALUES (?1, ?2, NULL, 'novel', 'Legacy Novel', NULL, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            params!["legacy-novel", "universe-1"],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO stories (id, universe_id, container_id, title, description, story_type, status, word_count, variation_group_id, variation_type, created_at, updated_at, last_edited_at, version)
+             VALUES (?1, ?2, ?3, 'Old Scene', '', 'scene', 'draft', 0, 'vg-old', 'original', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1)",
+            params!["legacy-scene", "universe-1", "legacy-novel"],
+        )
+        .unwrap();
+
+        let saved = StoryRepository::update(
+            &db,
+            "legacy-scene",
+            UpdateStoryInput {
+                title: Some("Old Scene Renamed".to_string()),
+                description: None,
+                story_type: Some(StoryType::Scene),
+                status: None,
+                notes: None,
+                outline: None,
+                target_word_count: None,
+                order: None,
+                tags: None,
+                color: None,
+                favorite: None,
+                related_element_ids: None,
+                series_name: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.title, "Old Scene Renamed");
+        assert_eq!(saved.story_type, StoryType::Scene);
+
+        let wrong_change = StoryRepository::update(
+            &db,
+            "legacy-scene",
+            UpdateStoryInput {
+                title: None,
+                description: None,
+                story_type: Some(StoryType::Poem),
+                status: None,
+                notes: None,
+                outline: None,
+                target_word_count: None,
+                order: None,
+                tags: None,
+                color: None,
+                favorite: None,
+                related_element_ids: None,
+                series_name: None,
+            },
+        );
+        assert!(wrong_change.is_err());
     }
 }

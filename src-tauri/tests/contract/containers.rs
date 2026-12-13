@@ -214,7 +214,7 @@ fn container_kinds_002_work_accepts_only_its_part_and_refuses_anything_else() {
         make_story_input("Scene 1", Some(StoryType::Scene), Some(novel.id.clone())),
     )
     .unwrap_err();
-    assert!(wrong_story_in_novel.contains("Novel holds only chapters"));
+    assert_eq!(wrong_story_in_novel, "A Novel holds only chapters.");
 
     let child_container_in_novel = container_service::create_container(
         &db,
@@ -228,10 +228,13 @@ fn container_kinds_002_work_accepts_only_its_part_and_refuses_anything_else() {
         },
     )
     .unwrap_err();
-    assert!(child_container_in_novel.contains("Novel holds only chapters"));
+    assert_eq!(
+        child_container_in_novel,
+        "A Novel holds only chapters, not child containers."
+    );
 
-    // Changing a story inside a work to another type is refused
-    let wrong_update = StoryRepository::update(
+    // Changing a story inside a work to another type is refused with a plain author-readable reason
+    let wrong_update = story_service::update_story(
         &db,
         &chapter.id,
         UpdateStoryInput {
@@ -250,9 +253,8 @@ fn container_kinds_002_work_accepts_only_its_part_and_refuses_anything_else() {
             series_name: None,
         },
     )
-    .unwrap_err()
-    .to_string();
-    assert!(wrong_update.contains("story inside a Novel must be a chapter"));
+    .unwrap_err();
+    assert_eq!(wrong_update, "A story inside a Novel must be a chapter.");
 
     // Screenplay accepts scene (including when story_type is omitted) and refuses chapters and containers
     let scene = story_service::create_story(
@@ -271,7 +273,7 @@ fn container_kinds_002_work_accepts_only_its_part_and_refuses_anything_else() {
         ),
     )
     .unwrap_err();
-    assert!(chapter_in_screenplay.contains("Screenplay holds only scenes"));
+    assert_eq!(chapter_in_screenplay, "A Screenplay holds only scenes.");
 
     let container_in_screenplay = container_service::create_container(
         &db,
@@ -285,7 +287,10 @@ fn container_kinds_002_work_accepts_only_its_part_and_refuses_anything_else() {
         },
     )
     .unwrap_err();
-    assert!(container_in_screenplay.contains("Screenplay holds only scenes"));
+    assert_eq!(
+        container_in_screenplay,
+        "A Screenplay holds only scenes, not child containers."
+    );
 
     // Changing a work with chapters to screenplay is refused
     let kind_mismatch = container_service::update_container(
@@ -299,7 +304,201 @@ fn container_kinds_002_work_accepts_only_its_part_and_refuses_anything_else() {
         },
     )
     .unwrap_err();
-    assert!(kind_mismatch.contains("Cannot change to Screenplay"));
+    assert_eq!(
+        kind_mismatch,
+        "Cannot change to Screenplay because this container holds stories other than scenes. A Screenplay holds only scenes."
+    );
+
+    // Changing a grouping holding child containers to a work is refused
+    let series_with_child = container_service::create_container(
+        &db,
+        CreateContainerInput {
+            universe_id: "universe-1".to_string(),
+            parent_container_id: None,
+            container_type: "series".to_string(),
+            title: "Coastal Saga".to_string(),
+            description: None,
+            order: None,
+        },
+    )
+    .unwrap();
+    container_service::create_container(
+        &db,
+        CreateContainerInput {
+            universe_id: "universe-1".to_string(),
+            parent_container_id: Some(series_with_child.id.clone()),
+            container_type: "novel".to_string(),
+            title: "Book One".to_string(),
+            description: None,
+            order: None,
+        },
+    )
+    .unwrap();
+
+    let kind_change_with_child_containers = container_service::update_container(
+        &db,
+        &series_with_child.id,
+        UpdateContainerInput {
+            title: None,
+            description: None,
+            container_type: Some("novel".to_string()),
+            order: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        kind_change_with_child_containers,
+        "Cannot change to Novel because this container holds child containers. A Novel holds only chapters."
+    );
+}
+
+#[test]
+fn container_kinds_002_legacy_rows_violating_work_rule_save_when_kind_and_type_are_unchanged() {
+    let (db, _temp_dir) = setup_test_db();
+
+    // Seed older rows that predate the work rule: a novel holding a child container and a poem
+    db.execute(
+        "INSERT INTO containers (id, universe_id, parent_container_id, container_type, title, description, \"order\", created_at, updated_at)
+         VALUES (?1, ?2, NULL, 'novel', 'Legacy Novel With Child', NULL, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        params!["legacy-novel-1", "universe-1"],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO containers (id, universe_id, parent_container_id, container_type, title, description, \"order\", created_at, updated_at)
+         VALUES (?1, ?2, ?3, 'novel', 'Nested Child', NULL, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        params!["legacy-child-1", "universe-1", "legacy-novel-1"],
+    )
+    .unwrap();
+
+    // Saving title while keeping the same kind goes through
+    let saved_container = container_service::update_container(
+        &db,
+        "legacy-novel-1",
+        UpdateContainerInput {
+            title: Some("Legacy Novel Renamed".to_string()),
+            description: None,
+            container_type: Some("novel".to_string()),
+            order: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(saved_container.title, "Legacy Novel Renamed");
+    assert_eq!(saved_container.container_type, "novel");
+
+    // Changing to a different work kind is still refused
+    let changed_kind_err = container_service::update_container(
+        &db,
+        "legacy-novel-1",
+        UpdateContainerInput {
+            title: None,
+            description: None,
+            container_type: Some("screenplay".to_string()),
+            order: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        changed_kind_err,
+        "Cannot change to Screenplay because this container holds child containers. A Screenplay holds only scenes."
+    );
+
+    // Seed an older novel holding a poem story
+    db.execute(
+        "INSERT INTO containers (id, universe_id, parent_container_id, container_type, title, description, \"order\", created_at, updated_at)
+         VALUES (?1, ?2, NULL, 'novel', 'Legacy Novel With Poem', NULL, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        params!["legacy-novel-2", "universe-1"],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO stories (id, universe_id, container_id, title, description, story_type, status, word_count, variation_group_id, variation_type, created_at, updated_at, last_edited_at, version)
+         VALUES (?1, ?2, ?3, 'Old Poem', '', 'poem', 'draft', 0, 'vg-legacy', 'original', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1)",
+        params!["legacy-poem-1", "universe-1", "legacy-novel-2"],
+    )
+    .unwrap();
+
+    // Saving the novel without changing kind succeeds
+    let saved_poem_novel = container_service::update_container(
+        &db,
+        "legacy-novel-2",
+        UpdateContainerInput {
+            title: Some("Legacy Novel With Poem Renamed".to_string()),
+            description: None,
+            container_type: Some("novel".to_string()),
+            order: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(saved_poem_novel.title, "Legacy Novel With Poem Renamed");
+
+    // Saving the poem without changing its story type succeeds
+    let saved_poem = story_service::update_story(
+        &db,
+        "legacy-poem-1",
+        UpdateStoryInput {
+            title: Some("Old Poem Revised".to_string()),
+            description: None,
+            story_type: Some(StoryType::Poem),
+            status: None,
+            notes: None,
+            outline: None,
+            target_word_count: None,
+            order: None,
+            tags: None,
+            color: None,
+            favorite: None,
+            related_element_ids: None,
+            series_name: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(saved_poem.title, "Old Poem Revised");
+    assert_eq!(saved_poem.story_type, StoryType::Poem);
+
+    // Changing the poem to another disallowed type is still refused
+    let wrong_change = story_service::update_story(
+        &db,
+        "legacy-poem-1",
+        UpdateStoryInput {
+            title: None,
+            description: None,
+            story_type: Some(StoryType::Scene),
+            status: None,
+            notes: None,
+            outline: None,
+            target_word_count: None,
+            order: None,
+            tags: None,
+            color: None,
+            favorite: None,
+            related_element_ids: None,
+            series_name: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(wrong_change, "A story inside a Novel must be a chapter.");
+
+    // Correcting the poem to the work's part type succeeds
+    let corrected = story_service::update_story(
+        &db,
+        "legacy-poem-1",
+        UpdateStoryInput {
+            title: None,
+            description: None,
+            story_type: Some(StoryType::Chapter),
+            status: None,
+            notes: None,
+            outline: None,
+            target_word_count: None,
+            order: None,
+            tags: None,
+            color: None,
+            favorite: None,
+            related_element_ids: None,
+            series_name: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(corrected.story_type, StoryType::Chapter);
 }
 
 #[test]
@@ -387,11 +586,62 @@ fn container_kinds_003_grouping_accepts_any_containers_and_stories_together() {
 }
 
 #[test]
+fn container_kinds_003_grouping_enforces_nesting_depth_limit() {
+    let (db, _temp_dir) = setup_test_db();
+
+    let mut parent_id: Option<String> = None;
+    for level in 0..10 {
+        let created = container_service::create_container(
+            &db,
+            CreateContainerInput {
+                universe_id: "universe-1".to_string(),
+                parent_container_id: parent_id.clone(),
+                container_type: "collection".to_string(),
+                title: format!("Level {level}"),
+                description: None,
+                order: None,
+            },
+        )
+        .unwrap();
+        parent_id = Some(created.id);
+    }
+
+    let too_deep = container_service::create_container(
+        &db,
+        CreateContainerInput {
+            universe_id: "universe-1".to_string(),
+            parent_container_id: parent_id,
+            container_type: "collection".to_string(),
+            title: "Level 10".to_string(),
+            description: None,
+            order: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        too_deep,
+        "Maximum container nesting depth of 10 levels exceeded. Current depth: 10"
+    );
+}
+
+#[test]
 fn container_view_003_reordering_containers_and_stories_persists_across_restart() {
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("restart.db");
 
-    let (novel_id, ch1_id, ch2_id, series_id, book1_id, book2_id, ep1_id, ep2_id) = {
+    let (
+        novel_id,
+        ch1_id,
+        ch2_id,
+        ch3_id,
+        series_id,
+        book1_id,
+        book2_id,
+        book3_id,
+        ep1_id,
+        ep2_id,
+        ep3_id,
+    ) = {
         let db = Database::new(db_path.clone()).unwrap();
         {
             let conn = db.connection();
@@ -412,7 +662,7 @@ fn container_view_003_reordering_containers_and_stories_persists_across_restart(
         )
         .unwrap();
 
-        // Work with two chapters
+        // Work with two chapters, reordered, then a third chapter appended at the end
         let novel = container_service::create_container(
             &db,
             CreateContainerInput {
@@ -445,8 +695,17 @@ fn container_view_003_reordering_containers_and_stories_persists_across_restart(
         .unwrap();
         ContainerRepository::reorder_children(&db, &novel.id, vec![ch2.id.clone(), ch1.id.clone()])
             .unwrap();
+        let ch3 = story_service::create_story(
+            &db,
+            make_story_input(
+                "Chapter 3",
+                Some(StoryType::Chapter),
+                Some(novel.id.clone()),
+            ),
+        )
+        .unwrap();
 
-        // Grouping with two child containers and two child stories
+        // Grouping with two child containers and two child stories, reordered, then new children appended
         let series = container_service::create_container(
             &db,
             CreateContainerInput {
@@ -512,9 +771,53 @@ fn container_view_003_reordering_containers_and_stories_persists_across_restart(
             ],
         )
         .unwrap();
+        let book3 = container_service::create_container(
+            &db,
+            CreateContainerInput {
+                universe_id: "universe-1".to_string(),
+                parent_container_id: Some(series.id.clone()),
+                container_type: "novel".to_string(),
+                title: "Book 3".to_string(),
+                description: None,
+                order: None,
+            },
+        )
+        .unwrap();
+        let ep3 = story_service::create_story(
+            &db,
+            make_story_input(
+                "Episode 3",
+                Some(StoryType::Episode),
+                Some(series.id.clone()),
+            ),
+        )
+        .unwrap();
+
+        let chapters_before = StoryRepository::list_by_container(&db, &novel.id).unwrap();
+        let chapter_ids_before: Vec<&str> = chapters_before.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            chapter_ids_before,
+            vec![ch2.id.as_str(), ch1.id.as_str(), ch3.id.as_str()]
+        );
+
+        let containers_before = ContainerRepository::list_children(&db, &series.id).unwrap();
+        let container_ids_before: Vec<&str> =
+            containers_before.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            container_ids_before,
+            vec![book2.id.as_str(), book1.id.as_str(), book3.id.as_str()]
+        );
+
+        let stories_before = StoryRepository::list_by_container(&db, &series.id).unwrap();
+        let story_ids_before: Vec<&str> = stories_before.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            story_ids_before,
+            vec![ep2.id.as_str(), ep1.id.as_str(), ep3.id.as_str()]
+        );
 
         (
-            novel.id, ch1.id, ch2.id, series.id, book1.id, book2.id, ep1.id, ep2.id,
+            novel.id, ch1.id, ch2.id, ch3.id, series.id, book1.id, book2.id, book3.id, ep1.id,
+            ep2.id, ep3.id,
         )
     };
 
@@ -523,16 +826,22 @@ fn container_view_003_reordering_containers_and_stories_persists_across_restart(
 
     let chapters = StoryRepository::list_by_container(&reopened, &novel_id).unwrap();
     let chapter_ids: Vec<&str> = chapters.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(chapter_ids, vec![ch2_id.as_str(), ch1_id.as_str()]);
+    assert_eq!(
+        chapter_ids,
+        vec![ch2_id.as_str(), ch1_id.as_str(), ch3_id.as_str()]
+    );
 
     let child_containers = ContainerRepository::list_children(&reopened, &series_id).unwrap();
     let child_container_ids: Vec<&str> = child_containers.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(
         child_container_ids,
-        vec![book2_id.as_str(), book1_id.as_str()]
+        vec![book2_id.as_str(), book1_id.as_str(), book3_id.as_str()]
     );
 
     let child_stories = StoryRepository::list_by_container(&reopened, &series_id).unwrap();
     let child_story_ids: Vec<&str> = child_stories.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(child_story_ids, vec![ep2_id.as_str(), ep1_id.as_str()]);
+    assert_eq!(
+        child_story_ids,
+        vec![ep2_id.as_str(), ep1_id.as_str(), ep3_id.as_str()]
+    );
 }

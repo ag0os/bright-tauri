@@ -4,6 +4,7 @@ use crate::models::{
     ContainerKindCategory, CreateContainerInput, UpdateContainerInput,
 };
 use crate::repositories::{ContainerRepository, StoryRepository};
+use crate::services::format_repo_error;
 
 /// Return all container kind definitions from the single bundled source.
 pub fn list_container_kinds() -> Vec<ContainerKind> {
@@ -87,7 +88,7 @@ pub fn create_container(db: &Database, input: CreateContainerInput) -> Result<Co
         input.description,
         order,
     )
-    .map_err(|e| e.to_string())
+    .map_err(format_repo_error)
 }
 
 /// Validate inputs and update a container.
@@ -98,7 +99,10 @@ pub fn update_container(
 ) -> Result<Container, String> {
     if let Some(ref container_type) = input.container_type {
         let target_kind = validate_container_kind(container_type)?;
-        validate_kind_change_for_children(db, id, target_kind)?;
+        let existing = ContainerRepository::find_by_id(db, id).map_err(format_repo_error)?;
+        if existing.container_type != *container_type {
+            validate_kind_change_for_children(db, id, target_kind)?;
+        }
     }
 
     ContainerRepository::update(
@@ -109,7 +113,7 @@ pub fn update_container(
         input.container_type,
         input.order,
     )
-    .map_err(|e| e.to_string())
+    .map_err(format_repo_error)
 }
 
 #[cfg(test)]
@@ -415,5 +419,52 @@ mod tests {
         let children = ContainerRepository::list_children(&db, &series.id).unwrap();
         let ids: Vec<&str> = children.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, vec![c2.id.as_str(), c1.id.as_str(), c3.id.as_str()]);
+    }
+
+    #[test]
+    fn test_update_container_allows_unchanged_kind_on_legacy_work_with_incompatible_children() {
+        let (db, _temp_dir) = setup_test_db();
+
+        db.execute(
+            "INSERT INTO containers (id, universe_id, parent_container_id, container_type, title, description, \"order\", created_at, updated_at)
+             VALUES (?1, ?2, NULL, 'novel', 'Legacy Novel', NULL, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            params!["legacy-novel", "universe-1"],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO containers (id, universe_id, parent_container_id, container_type, title, description, \"order\", created_at, updated_at)
+             VALUES (?1, ?2, ?3, 'novel', 'Legacy Child', NULL, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            params!["legacy-child", "universe-1", "legacy-novel"],
+        )
+        .unwrap();
+
+        let renamed = update_container(
+            &db,
+            "legacy-novel",
+            UpdateContainerInput {
+                title: Some("Legacy Novel Updated".to_string()),
+                description: None,
+                container_type: Some("novel".to_string()),
+                order: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(renamed.title, "Legacy Novel Updated");
+        assert_eq!(renamed.container_type, "novel");
+
+        let changed = update_container(
+            &db,
+            "legacy-novel",
+            UpdateContainerInput {
+                title: None,
+                description: None,
+                container_type: Some("screenplay".to_string()),
+                order: None,
+            },
+        );
+        assert_eq!(
+            changed.unwrap_err(),
+            "Cannot change to Screenplay because this container holds child containers. A Screenplay holds only scenes."
+        );
     }
 }

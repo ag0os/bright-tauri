@@ -40,7 +40,7 @@ pub fn update_story(
     id: String,
     input: UpdateStoryInput,
 ) -> Result<Story, String> {
-    StoryRepository::update(&db, &id, input).map_err(|e| e.to_string())
+    story_service::update_story(&db, &id, input)
 }
 
 #[tauri::command]

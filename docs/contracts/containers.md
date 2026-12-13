@@ -39,7 +39,7 @@ Proof: Tests named `container_kinds_001_*` in `src-tauri/tests/contract/containe
 
 ### CONTAINER-KINDS-002 A work accepts only its part; anything else is refused with a reason the author can read
 
-A work (`novel`: `chapter`; `screenplay`: `scene`) accepts only stories of its part type. Creating a child container inside a work, creating a story of another type inside a work, changing a story inside a work to another type, or changing a container's kind to a work whose existing children violate that rule is refused with a readable error message.
+A work (`novel`: `chapter`; `screenplay`: `scene`) accepts only stories of its part type. Creating a child container inside a work, creating a story of another type inside a work, changing a story inside a work to another type, or changing a container's kind to a work whose existing children violate that rule is refused with a plain author-readable reason. Saving an existing container or story without changing its kind or story type is allowed even for older rows that predate the work rule.
 
 Reason: Treating a work as one cohesive document lets the app offer a single focused add action ("Add chapter" / "Add scene") and excludes invalid nesting such as a novel inside a novel without special-case rules.
 Kind: functional
@@ -47,7 +47,7 @@ Proof: Tests named `container_kinds_002_*` in `src-tauri/tests/contract/containe
 
 ### CONTAINER-KINDS-003 A grouping accepts containers of any kind and stories of any type, together
 
-A grouping (`series`, `collection`) accepts child containers of any defined kind (subject to the nesting depth limit) and stories of any story type at the same time, in either order of creation. Leaf protection ("containers or stories, never both") no longer blocks groupings.
+A grouping (`series`, `collection`) accepts child containers of any defined kind (up to the nesting depth limit of 10) and stories of any story type at the same time, in either order of creation. Leaf protection ("containers or stories, never both") no longer blocks groupings.
 
 Reason: Authors group works, standalone stories, and nested groupings however fits their body of work; the old Git-era leaf-protection rule no longer has a technical basis under Database-Only Versioning.
 Kind: functional
@@ -71,7 +71,7 @@ Proof: Tests named `CONTAINER-VIEW-002` in `src/test/contract/containers.test.ts
 
 ### CONTAINER-VIEW-003 Moving a story or a container up or down inside a container is kept after a restart
 
-Reordering child containers or child stories inside a container via the move up/down controls persists the updated order in SQLite so reloading the container or restarting the application returns both lists in the updated order.
+Reordering child containers or child stories inside a container via the move up/down controls persists the updated order in SQLite so reloading the container or restarting the application returns both lists in the updated order. Newly added child containers (when order is omitted) and newly added stories inside a container append at the end of their list rather than displacing earlier reordered items.
 
 Reason: `reorder_container_children` previously looked up IDs only in the `containers` table, so reordering chapters or other stories inside a container failed with "Query returned no rows" and rolled back.
 Kind: functional
