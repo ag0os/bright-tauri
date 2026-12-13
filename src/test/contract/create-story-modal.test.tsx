@@ -175,6 +175,27 @@ describe('CreateStoryModal Contract', () => {
     expect(containerOptions()).toEqual([['', 'Standalone (no container)']]);
   });
 
+  it('CREATE-STORY-001 before container kinds finish loading only Standalone is offered', async () => {
+    let resolveKinds!: (value: ContainerKind[]) => void;
+    useContainerKindsStore.setState({ kinds: [], isLoading: false, error: null });
+    mockTauriInvoke(
+      'list_container_kinds',
+      () =>
+        new Promise<ContainerKind[]>((resolve) => {
+          resolveKinds = resolve;
+        }),
+    );
+
+    renderWithProviders(
+      <CreateStoryModal universeId={universe.id} containers={containers} onClose={vi.fn()} />,
+    );
+
+    expect(containerOptions()).toEqual([['', 'Standalone (no container)']]);
+
+    resolveKinds(definedKinds);
+    await waitFor(() => expect(containerOptions()).toEqual(offeredForChapter));
+  });
+
   it('CREATE-STORY-001 holds when opened from StoriesList New Story button', async () => {
     const user = userEvent.setup();
     renderWithProviders(<StoriesList />);

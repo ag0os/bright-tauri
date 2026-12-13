@@ -203,7 +203,7 @@ describe('Containers Contract', () => {
     );
   });
 
-  it('CONTAINER-KINDS-001 screens reflect whatever kinds the single definition returns', async () => {
+  it('CONTAINER-KINDS-001 all three screens reflect whatever kinds the single definition returns', async () => {
     const customDefinition: ContainerKind[] = [
       {
         id: 'anthology',
@@ -215,13 +215,63 @@ describe('Containers Contract', () => {
         preferredStoryType: null,
         preferredContainerKind: null,
       },
+      {
+        id: 'monograph',
+        label: 'Monograph',
+        category: 'work',
+        partStoryType: 'chapter',
+        partLabel: 'Chapter',
+        partPluralLabel: 'Chapters',
+        preferredStoryType: null,
+        preferredContainerKind: null,
+      },
     ];
     mockTauriInvoke('list_container_kinds', customDefinition);
 
-    renderWithProviders(<CreateContainerModal onClose={vi.fn()} />);
+    // 1. CreateContainerModal
+    const modalView = renderWithProviders(<CreateContainerModal onClose={vi.fn()} />);
+    const modalField = screen.getByRole('combobox', { name: /container type/i });
+    await waitFor(() =>
+      expect(selectOptions(modalField)).toEqual([
+        ['anthology', 'Anthology'],
+        ['monograph', 'Monograph'],
+      ]),
+    );
+    modalView.unmount();
 
-    const field = screen.getByRole('combobox', { name: /container type/i });
-    await waitFor(() => expect(selectOptions(field)).toEqual([['anthology', 'Anthology']]));
+    // 2. ContainerSettings
+    useContainerKindsStore.setState({ kinds: [], isLoading: false, error: null });
+    mockTauriInvoke('get_container', { ...savedContainer, containerType: 'anthology' });
+    useNavigationStore.setState({
+      currentRoute: { screen: 'container-settings', containerId: savedContainer.id },
+    });
+    const settingsView = renderWithProviders(<ContainerSettings />);
+    const settingsField = await screen.findByRole('combobox', { name: /container type/i });
+    expect(selectOptions(settingsField)).toEqual([
+      ['anthology', 'Anthology'],
+      ['monograph', 'Monograph'],
+    ]);
+    expect(settingsField).toHaveValue('anthology');
+    settingsView.unmount();
+
+    // 3. StoriesList container filter
+    useContainerKindsStore.setState({ kinds: [], isLoading: false, error: null });
+    mockTauriInvoke('list_stories_by_universe', []);
+    mockTauriInvoke('list_containers', []);
+    mockTauriInvoke('list_universes', [universe]);
+    renderWithProviders(<StoriesList />);
+    const filter = await screen.findByRole('combobox', {
+      name: (_, element) =>
+        element instanceof HTMLSelectElement &&
+        Array.from(element.options).some((opt) => opt.text === 'All Containers'),
+    });
+    await waitFor(() =>
+      expect(selectOptions(filter)).toEqual([
+        ['', 'All Containers'],
+        ['anthology', 'Anthology'],
+        ['monograph', 'Monograph'],
+      ]),
+    );
   });
 
   it('CONTAINER-VIEW-001 inside a novel offers only Add chapter and creates a chapter while staying in the novel', async () => {
@@ -265,7 +315,7 @@ describe('Containers Contract', () => {
     renderWithProviders(<ContainerView containerId={novel.id} />);
 
     const addButtons = await screen.findAllByRole('button', { name: 'Add chapter' });
-    expect(addButtons.length).toBeGreaterThan(0);
+    expect(addButtons).toHaveLength(2);
     expect(screen.queryByRole('button', { name: /add container/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /add story/i })).not.toBeInTheDocument();
 
@@ -274,6 +324,7 @@ describe('Containers Contract', () => {
     const dialog = screen.getByRole('dialog', { name: 'Add chapter' });
     expect(within(dialog).queryByRole('combobox', { name: /container/i })).not.toBeInTheDocument();
     expect(within(dialog).queryByRole('combobox', { name: /story type/i })).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/description/i)).not.toBeRequired();
 
     await user.type(within(dialog).getByLabelText(/title/i), 'Chapter One');
     await user.click(within(dialog).getByRole('button', { name: 'Add chapter' }));
@@ -292,7 +343,15 @@ describe('Containers Contract', () => {
       containerId: 'novel-1',
     });
     expect(await screen.findByRole('heading', { name: 'Chapters (1)' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Add chapter' })).toHaveLength(1);
     expect(screen.getByText('Chapter One')).toBeInTheDocument();
+
+    // Selecting the created part opens it in the editor
+    await user.click(screen.getByText('Chapter One'));
+    expect(useNavigationStore.getState().currentRoute).toEqual({
+      screen: 'story-editor',
+      storyId: 'ch-1',
+    });
   });
 
   it('CONTAINER-VIEW-001 inside a screenplay offers only Add scene and creates a scene while staying in the screenplay', async () => {
@@ -340,12 +399,16 @@ describe('Containers Contract', () => {
     renderWithProviders(<ContainerView containerId={screenplay.id} />);
 
     const addButtons = await screen.findAllByRole('button', { name: 'Add scene' });
-    expect(addButtons.length).toBeGreaterThan(0);
+    expect(addButtons).toHaveLength(2);
     expect(screen.queryByRole('button', { name: /add container/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /add story/i })).not.toBeInTheDocument();
 
     await user.click(addButtons[0]);
 
     const dialog = screen.getByRole('dialog', { name: 'Add scene' });
+    expect(within(dialog).queryByRole('combobox', { name: /container/i })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('combobox', { name: /story type/i })).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/description/i)).not.toBeRequired();
     await user.type(within(dialog).getByLabelText(/title/i), 'INT. DOCK - NIGHT');
     await user.click(within(dialog).getByRole('button', { name: 'Add scene' }));
 
@@ -355,6 +418,7 @@ describe('Containers Contract', () => {
         containerId: 'script-1',
         storyType: 'scene',
         title: 'INT. DOCK - NIGHT',
+        description: '',
       }),
     });
     expect(useNavigationStore.getState().currentRoute).toEqual({
@@ -362,7 +426,14 @@ describe('Containers Contract', () => {
       containerId: 'script-1',
     });
     expect(await screen.findByRole('heading', { name: 'Scenes (1)' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Add scene' })).toHaveLength(1);
     expect(screen.getByText('INT. DOCK - NIGHT')).toBeInTheDocument();
+
+    await user.click(screen.getByText('INT. DOCK - NIGHT'));
+    expect(useNavigationStore.getState().currentRoute).toEqual({
+      screen: 'story-editor',
+      storyId: 'sc-1',
+    });
   });
 
   it('CONTAINER-VIEW-002 inside a series offers Add story (Episode first) and Add container (Novel first), shows both lists, and stays in the series', async () => {
@@ -379,9 +450,17 @@ describe('Containers Contract', () => {
       history: [],
     });
 
+    // Place novel last in the returned definition so Novel-first ordering is proven to come from the series preference.
+    const novelLastKinds: ContainerKind[] = [
+      definedKinds[3],
+      definedKinds[1],
+      definedKinds[2],
+      definedKinds[0],
+    ];
+
     mockCommandHandler({
       list_universes: () => [universe],
-      list_container_kinds: () => definedKinds,
+      list_container_kinds: () => novelLastKinds,
       get_container: () => series,
       list_container_children: () => ({
         containers: [...childrenState.containers],
@@ -421,8 +500,10 @@ describe('Containers Contract', () => {
 
     renderWithProviders(<ContainerView containerId={series.id} />);
 
-    // Open Add story directly (no dropdown menu on the button)
+    // Empty grouping shows both buttons in the header and empty state (no dropdown menu on the button)
     const addStoryButtons = await screen.findAllByRole('button', { name: 'Add story' });
+    expect(addStoryButtons).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Add container' })).toHaveLength(2);
     await user.click(addStoryButtons[0]);
 
     const storyDialog = screen.getByRole('dialog', { name: 'Add story' });
@@ -431,13 +512,26 @@ describe('Containers Contract', () => {
     expect(storyOptions[0]).toEqual(['episode', 'Episode']);
     expect(storyOptions).toHaveLength(8);
     expect(storyTypeSelect).toHaveValue('episode');
+    expect(within(storyDialog).getByLabelText(/description/i)).not.toBeRequired();
     expect(within(storyDialog).queryByText(/more/i)).not.toBeInTheDocument();
 
     await user.type(within(storyDialog).getByLabelText(/title/i), 'Pilot');
     await user.click(within(storyDialog).getByRole('button', { name: 'Add story' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(invoke).toHaveBeenCalledWith('create_story', {
+      input: expect.objectContaining({
+        containerId: series.id,
+        storyType: 'episode',
+        title: 'Pilot',
+        description: '',
+      }),
+    });
 
-    // Open Add container directly (no dropdown menu on the button)
+    // Once a child exists, each add button appears once in the header
+    expect(screen.getAllByRole('button', { name: 'Add story' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Add container' })).toHaveLength(1);
+
+    // Open Add container directly (no dropdown menu on the button); Novel is listed and preselected first despite being last in definition
     await user.click(screen.getByRole('button', { name: 'Add container' }));
     const containerDialog = screen.getByRole('dialog', { name: 'Create container' });
     const kindSelect = within(containerDialog).getByRole('combobox', { name: /container type/i });
@@ -445,24 +539,46 @@ describe('Containers Contract', () => {
     expect(kindOptions[0]).toEqual(['novel', 'Novel']);
     expect(kindOptions).toHaveLength(4);
     expect(kindSelect).toHaveValue('novel');
+    expect(within(containerDialog).getByLabelText(/description/i)).not.toBeRequired();
     expect(within(containerDialog).queryByText(/more/i)).not.toBeInTheDocument();
 
     await user.type(within(containerDialog).getByLabelText(/title/i), 'Book One');
     await user.click(within(containerDialog).getByRole('button', { name: 'Create container' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(invoke).toHaveBeenCalledWith('create_container', {
+      input: expect.objectContaining({
+        parentContainerId: series.id,
+        containerType: 'novel',
+        title: 'Book One',
+        description: null,
+      }),
+    });
 
-    // Stayed in the series and both lists are shown.
+    // Stayed in the series and both lists are shown, containers first then stories
     expect(useNavigationStore.getState().currentRoute).toEqual({
       screen: 'container-view',
       containerId: series.id,
     });
-    expect(await screen.findByRole('heading', { name: 'Containers (1)' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Stories (1)' })).toBeInTheDocument();
+    const containersHeading = await screen.findByRole('heading', { name: 'Containers (1)' });
+    const storiesHeading = screen.getByRole('heading', { name: 'Stories (1)' });
+    expect(
+      Boolean(
+        containersHeading.compareDocumentPosition(storiesHeading) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
     expect(screen.getByText('Book One')).toBeInTheDocument();
     expect(screen.getByText('Pilot')).toBeInTheDocument();
+
+    // Selecting a child story opens it in the editor
+    await user.click(screen.getByText('Pilot'));
+    expect(useNavigationStore.getState().currentRoute).toEqual({
+      screen: 'story-editor',
+      storyId: 'ep-1',
+    });
   });
 
-  it('CONTAINER-VIEW-002 inside a collection lists every story type and container kind with nothing hidden behind More', async () => {
+  it('CONTAINER-VIEW-002 inside a collection lists every story type and container kind with nothing hidden behind More and stays on screen after creating', async () => {
     const user = userEvent.setup();
     const collection = createMockContainer({
       id: 'col-1',
@@ -470,17 +586,57 @@ describe('Containers Contract', () => {
       containerType: 'collection',
       title: 'Harbor Sketches',
     });
+    const childrenState: ContainerChildren = { containers: [], stories: [] };
+    useNavigationStore.setState({
+      currentRoute: { screen: 'container-view', containerId: collection.id },
+      history: [],
+    });
 
     mockCommandHandler({
       list_universes: () => [universe],
       list_container_kinds: () => definedKinds,
       get_container: () => collection,
-      list_container_children: () => ({ containers: [], stories: [] }),
+      list_container_children: () => ({
+        containers: [...childrenState.containers],
+        stories: [...childrenState.stories],
+      }),
+      create_story: (args) => {
+        const input = args?.input as CreateStoryInput;
+        const storyType = input.storyType ?? 'short-story';
+        childrenState.stories.push(
+          createMockStorySummary({
+            id: 'col-story-1',
+            title: input.title,
+            storyType,
+            containerId: input.containerId,
+          }),
+        );
+        return createMockStoryDetail({
+          id: 'col-story-1',
+          title: input.title,
+          storyType,
+          containerId: input.containerId,
+        });
+      },
+      create_container: (args) => {
+        const input = args?.input as CreateContainerInput;
+        const created = createMockContainer({
+          id: 'col-child-1',
+          universeId: universe.id,
+          parentContainerId: collection.id,
+          containerType: input.containerType,
+          title: input.title,
+        });
+        childrenState.containers.push(created);
+        return created;
+      },
     });
 
     renderWithProviders(<ContainerView containerId={collection.id} />);
 
     const addStoryButtons = await screen.findAllByRole('button', { name: 'Add story' });
+    expect(addStoryButtons).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Add container' })).toHaveLength(2);
     await user.click(addStoryButtons[0]);
     const storyDialog = screen.getByRole('dialog', { name: 'Add story' });
     expect(
@@ -495,11 +651,18 @@ describe('Containers Contract', () => {
       ['treatment', 'Treatment'],
       ['script', 'Script'],
     ]);
+    expect(within(storyDialog).getByLabelText(/description/i)).not.toBeRequired();
     expect(within(storyDialog).queryByText(/more/i)).not.toBeInTheDocument();
-    await user.click(within(storyDialog).getByRole('button', { name: 'Cancel' }));
+    await user.type(within(storyDialog).getByLabelText(/title/i), 'Dock Sketch');
+    await user.click(within(storyDialog).getByRole('button', { name: 'Add story' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(useNavigationStore.getState().currentRoute).toEqual({
+      screen: 'container-view',
+      containerId: collection.id,
+    });
+    expect(await screen.findByText('Dock Sketch')).toBeInTheDocument();
 
-    const addContainerButtons = screen.getAllByRole('button', { name: 'Add container' });
-    await user.click(addContainerButtons[0]);
+    await user.click(screen.getByRole('button', { name: 'Add container' }));
     const containerDialog = screen.getByRole('dialog', { name: 'Create container' });
     expect(
       selectOptions(within(containerDialog).getByRole('combobox', { name: /container type/i })),
@@ -509,7 +672,16 @@ describe('Containers Contract', () => {
       ['series', 'Series'],
       ['collection', 'Collection'],
     ]);
+    expect(within(containerDialog).getByLabelText(/description/i)).not.toBeRequired();
     expect(within(containerDialog).queryByText(/more/i)).not.toBeInTheDocument();
+    await user.type(within(containerDialog).getByLabelText(/title/i), 'Side Volume');
+    await user.click(within(containerDialog).getByRole('button', { name: 'Create container' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(useNavigationStore.getState().currentRoute).toEqual({
+      screen: 'container-view',
+      containerId: collection.id,
+    });
+    expect(await screen.findByText('Side Volume')).toBeInTheDocument();
   });
 
   it('CONTAINER-VIEW-003 moving a container or story up or down persists the new order across remount', async () => {
@@ -534,6 +706,13 @@ describe('Containers Contract', () => {
       title: 'Book Two',
       order: 1,
     });
+    const book3 = createMockContainer({
+      id: 'book-3',
+      parentContainerId: series.id,
+      containerType: 'novel',
+      title: 'Book Three',
+      order: 2,
+    });
     const ep1 = createMockStorySummary({
       id: 'ep-1',
       containerId: series.id,
@@ -548,10 +727,17 @@ describe('Containers Contract', () => {
       title: 'Episode Two',
       order: 1,
     });
+    const ep3 = createMockStorySummary({
+      id: 'ep-3',
+      containerId: series.id,
+      storyType: 'episode',
+      title: 'Episode Three',
+      order: 2,
+    });
 
     let persisted: ContainerChildren = {
-      containers: [book1, book2],
-      stories: [ep1, ep2],
+      containers: [book1, book2, book3],
+      stories: [ep1, ep2, ep3],
     };
 
     mockCommandHandler({
@@ -581,21 +767,39 @@ describe('Containers Contract', () => {
     const first = renderWithProviders(<ContainerView containerId={series.id} />);
     await screen.findByText('Book One');
 
-    // Move Book One down (becomes [Book Two, Book One])
+    // Container down: [book-1, book-2, book-3] -> [book-2, book-1, book-3]
     await user.click(screen.getByRole('button', { name: 'Move Book One down' }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith('reorder_container_children', {
         parentId: 'series-1',
-        childIds: ['book-2', 'book-1', 'ep-1', 'ep-2'],
+        childIds: ['book-2', 'book-1', 'book-3', 'ep-1', 'ep-2', 'ep-3'],
       }),
     );
 
-    // Move Episode Two up (becomes [Episode Two, Episode One])
-    await user.click(screen.getByRole('button', { name: 'Move Episode Two up' }));
+    // Container up: [book-2, book-1, book-3] -> [book-2, book-3, book-1]
+    await user.click(await screen.findByRole('button', { name: 'Move Book Three up' }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith('reorder_container_children', {
         parentId: 'series-1',
-        childIds: ['book-2', 'book-1', 'ep-2', 'ep-1'],
+        childIds: ['book-2', 'book-3', 'book-1', 'ep-1', 'ep-2', 'ep-3'],
+      }),
+    );
+
+    // Story down: [ep-1, ep-2, ep-3] -> [ep-2, ep-1, ep-3]
+    await user.click(await screen.findByRole('button', { name: 'Move Episode One down' }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('reorder_container_children', {
+        parentId: 'series-1',
+        childIds: ['book-2', 'book-3', 'book-1', 'ep-2', 'ep-1', 'ep-3'],
+      }),
+    );
+
+    // Story up: [ep-2, ep-1, ep-3] -> [ep-2, ep-3, ep-1]
+    await user.click(await screen.findByRole('button', { name: 'Move Episode Three up' }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('reorder_container_children', {
+        parentId: 'series-1',
+        childIds: ['book-2', 'book-3', 'book-1', 'ep-2', 'ep-3', 'ep-1'],
       }),
     );
 
@@ -606,7 +810,14 @@ describe('Containers Contract', () => {
     await screen.findByText('Book Two');
 
     const rowHeadings = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
-    expect(rowHeadings).toEqual(['Book Two', 'Book One', 'Episode Two', 'Episode One']);
+    expect(rowHeadings).toEqual([
+      'Book Two',
+      'Book Three',
+      'Book One',
+      'Episode Two',
+      'Episode Three',
+      'Episode One',
+    ]);
   });
 
   it('CONTAINER-KINDS-002 plain string refusals from the backend reach the author on every refusable screen', async () => {

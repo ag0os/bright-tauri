@@ -251,4 +251,42 @@ describe('StorySettings Contract', () => {
       }),
     );
   });
+
+  it('STORY-SETTINGS-001 disables Story Type and shows only the saved type when loading the parent container or kinds fails', async () => {
+    const storyInContainer = makeStory({
+      id: 'story-err-1',
+      storyType: 'episode',
+      containerId: 'series-1',
+    });
+    mockTauriInvoke('get_story', storyInContainer);
+    mockTauriInvoke('get_container', () => Promise.reject('Parent lookup failed'));
+    useNavigationStore.setState({
+      currentRoute: { screen: 'story-settings', storyId: storyInContainer.id },
+    });
+
+    const parentFailedView = renderWithProviders(<StorySettings />);
+    const parentFailedField = await screen.findByRole('combobox', { name: /story type/i });
+    expect(parentFailedField).toBeDisabled();
+    expect(
+      within(parentFailedField)
+        .getAllByRole('option')
+        .map((option) => (option as HTMLOptionElement).value),
+    ).toEqual(['episode']);
+    expect(parentFailedField).toHaveValue('episode');
+    parentFailedView.unmount();
+
+    useContainerKindsStore.setState({ kinds: [], isLoading: false, error: null });
+    mockTauriInvoke('get_container', makeContainer('series-1', 'series'));
+    mockTauriInvoke('list_container_kinds', () => Promise.reject('Kinds load failed'));
+
+    renderWithProviders(<StorySettings />);
+    const kindsFailedField = await screen.findByRole('combobox', { name: /story type/i });
+    expect(kindsFailedField).toBeDisabled();
+    expect(
+      within(kindsFailedField)
+        .getAllByRole('option')
+        .map((option) => (option as HTMLOptionElement).value),
+    ).toEqual(['episode']);
+    expect(kindsFailedField).toHaveValue('episode');
+  });
 });
