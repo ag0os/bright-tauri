@@ -356,4 +356,64 @@ describe('useContainersStore - Optimistic Reordering', () => {
       },
     });
   });
+
+  it('surfaces plain string rejections and generic fallbacks across all container store actions', async () => {
+    const cases: Array<{
+      run: () => Promise<unknown>;
+      fallback: string;
+    }> = [
+      {
+        run: () => useContainersStore.getState().loadContainers('u1'),
+        fallback: 'Failed to load containers',
+      },
+      {
+        run: () =>
+          useContainersStore.getState().createContainer({
+            universeId: 'u1',
+            parentContainerId: null,
+            containerType: 'novel',
+            title: 'Book',
+            description: null,
+            order: null,
+          }),
+        fallback: 'Failed to create container',
+      },
+      {
+        run: () => useContainersStore.getState().getContainer('c1'),
+        fallback: 'Failed to get container',
+      },
+      {
+        run: () =>
+          useContainersStore.getState().updateContainer('c1', {
+            title: 'Updated',
+            description: null,
+            containerType: 'novel',
+            order: null,
+          }),
+        fallback: 'Failed to update container',
+      },
+      {
+        run: () => useContainersStore.getState().deleteContainer('c1'),
+        fallback: 'Failed to delete container',
+      },
+      {
+        run: () => useContainersStore.getState().loadContainerChildren('c1'),
+        fallback: 'Failed to load container children',
+      },
+      {
+        run: () => useContainersStore.getState().reorderChildren('c1', ['c2'], []),
+        fallback: 'Failed to reorder children',
+      },
+    ];
+
+    for (const { run, fallback } of cases) {
+      vi.mocked(invoke).mockRejectedValueOnce('Backend reason');
+      await expect(run()).rejects.toBe('Backend reason');
+      expect(useContainersStore.getState().error).toBe('Backend reason');
+
+      vi.mocked(invoke).mockRejectedValueOnce(null);
+      await expect(run()).rejects.toBeNull();
+      expect(useContainersStore.getState().error).toBe(fallback);
+    }
+  });
 });

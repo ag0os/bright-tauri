@@ -43,7 +43,7 @@ A work (`novel`: `chapter`; `screenplay`: `scene`) accepts only stories of its p
 
 Reason: Treating a work as one cohesive document lets the app offer a single focused add action ("Add chapter" / "Add scene") and excludes invalid nesting such as a novel inside a novel without special-case rules.
 Kind: functional
-Proof: Tests named `container_kinds_002_*` in `src-tauri/tests/contract/containers.rs`.
+Proof: Tests named `container_kinds_002_*` in `src-tauri/tests/contract/containers.rs` and `CONTAINER-KINDS-002` in `src/test/contract/containers.test.tsx`.
 
 ### CONTAINER-KINDS-003 A grouping accepts containers of any kind and stories of any type, together
 
@@ -55,19 +55,19 @@ Proof: Tests named `container_kinds_003_*` in `src-tauri/tests/contract/containe
 
 ### CONTAINER-VIEW-001 Inside a work the author has one action to add its part, which creates a part in that work
 
-Inside a work (`novel`, `screenplay`), the container screen offers a single add action named for its part (`"Add chapter"` for a novel, `"Add scene"` for a screenplay) and no `"Add container"` action. Activating it opens the shared story-creation dialog with the container fixed to that work and the story type fixed to its part; creating the part keeps the author on the container screen and shows the new part in the list.
+Inside a work (`novel`, `screenplay`), the container screen offers a single add action named for its part (`"Add chapter"` for a novel, `"Add scene"` for a screenplay) and no `"Add container"` action. Activating it opens the shared story-creation dialog with the container fixed to that work and the story type fixed to its part; creating the part keeps the author on the container screen and shows the new part in the list. A part created inside a work always belongs to the work's universe, and switching universes in the top bar while viewing a work navigates to the new universe's stories list.
 
 Reason: Works represent one cohesive document made of one kind of part, so a single add action matches how authors think about chapters in a novel or scenes in a screenplay without asking them to pick a type.
 Kind: functional
-Proof: Tests named `CONTAINER-VIEW-001` in `src/test/contract/containers.test.tsx`.
+Proof: Tests named `CONTAINER-VIEW-001` in `src/test/contract/containers.test.tsx` and `container_view_001_002_*` in `src-tauri/tests/contract/containers.rs`.
 
 ### CONTAINER-VIEW-002 Inside a grouping the author has "Add story" and "Add container" and sees both lists; a series offers episodes and novels first, and nothing is hidden behind "More"
 
-Inside a grouping (`series`, `collection`), the container screen offers two buttons (`"Add story"` and `"Add container"`) with no dropdown menus on the buttons, and displays child containers and child stories as two lists. `"Add story"` opens the shared story-creation dialog with all eight story types in its Story type field (listing `Episode` first for a series); `"Add container"` opens the container creation dialog with all defined kinds in its Container type field (listing `Novel` first for a series). Nothing is hidden behind `"More"`. Creating either child keeps the author on the container screen and shows the new child.
+Inside a grouping (`series`, `collection`), the container screen offers two buttons (`"Add story"` and `"Add container"`) with no dropdown menus on the buttons, and displays child containers and child stories as two lists. `"Add story"` opens the shared story-creation dialog with all eight story types in its Story type field (listing `Episode` first for a series); `"Add container"` opens the container creation dialog with all defined kinds in its Container type field (listing `Novel` first for a series). Nothing is hidden behind `"More"`. Creating either child keeps the author on the container screen and shows the new child. Any child container or story created inside a grouping always belongs to the grouping's universe, and switching universes in the top bar while viewing a grouping navigates to the new universe's stories list.
 
 Reason: Authors group heterogeneous works, stories, and nested groupings together; separate clear actions with full type/kind fields keep both paths direct while surfacing the most common choices first in a series.
 Kind: functional
-Proof: Tests named `CONTAINER-VIEW-002` in `src/test/contract/containers.test.tsx`.
+Proof: Tests named `CONTAINER-VIEW-002` in `src/test/contract/containers.test.tsx` and `container_view_001_002_*` in `src-tauri/tests/contract/containers.rs`.
 
 ### CONTAINER-VIEW-003 Moving a story or a container up or down inside a container is kept after a restart
 
@@ -82,7 +82,7 @@ Proof: Backend persistence test named `container_view_003_reordering_containers_
 ### Tauri commands
 
 - `list_container_kinds() -> ContainerKind[]`: returns the bundled container kinds (`novel`, `screenplay`, `series`, `collection`) with their category, part metadata, and preferred child types.
-- `create_container(input: CreateContainerInput) -> Result<Container, String>`: creates a container of a defined kind; refuses unknown kinds, child containers inside works, and nesting past depth 10. When `parentContainerId` is set and `order` is omitted, appends after existing sibling containers.
+- `create_container(input: CreateContainerInput) -> Result<Container, String>`: creates a container of a defined kind; refuses unknown kinds, child containers inside works, and nesting past depth 10. When `parentContainerId` is set, the child inherits its parent's universe and, when `order` is omitted, appends after existing sibling containers.
 - `get_container(id: string) -> Result<Container, String>`: returns one container by ID.
 - `list_containers(universeId: string) -> Result<Container[], String>`: lists containers in a universe.
 - `list_container_children(containerId: string) -> Result<ContainerChildren, String>`: returns `{ containers: Container[], stories: StorySummary[] }` ordered by each table's `"order"` column.
@@ -90,12 +90,12 @@ Proof: Backend persistence test named `container_view_003_reordering_containers_
 - `delete_container(id: string) -> Result<string[], String>`: deletes a container and its descendants, returning deleted container IDs.
 - `reorder_container_children(parentId: string, childIds: string[]) -> Result<void, String>`: persists sequential 0-based `"order"` values for both child containers and child stories of `parentId` in one transaction, rolling back if any ID is missing or belongs to another parent.
 - Story commands governed by container rules:
-  - `create_story(input: CreateStoryInput) -> Result<StoryDetail, String>`: defaults `storyType` to the work's part when omitted inside a work; refuses disallowed story types inside a work; appends inside a container using sequential `"order"`.
+  - `create_story(input: CreateStoryInput) -> Result<StoryDetail, String>`: defaults `storyType` to the work's part when omitted inside a work; refuses disallowed story types inside a work; when `containerId` is set, inherits the parent container's universe and appends using sequential `"order"`.
   - `update_story(id: string, input: UpdateStoryInput) -> Result<Story, String>`: refuses changing `storyType` to a disallowed type for a story inside a work.
 
 ### Screen entry points
 
-- Route `{ screen: 'container-view'; containerId: string }`: opens a container screen displaying work actions (`"Add chapter"` / `"Add scene"`) or grouping actions (`"Add story"` and `"Add container"`), ordered child lists with move up/down controls, and navigation into child containers, stories, and container settings.
+- Route `{ screen: 'container-view'; containerId: string }`: opens a container screen displaying work actions (`"Add chapter"` / `"Add scene"`) or grouping actions (`"Add story"` and `"Add container"`), ordered child lists with move up/down controls, and navigation into child containers, stories, and container settings. Switching the active universe in the top bar navigates to `{ screen: 'stories-list' }` for the new universe.
 - Route `{ screen: 'container-settings'; containerId: string }`: edits container title, description, and kind (drawn from `list_container_kinds`).
 - Creation dialogs entered from `{ screen: 'stories-list' }` (`"New Container"`, `"New Story"`) and `{ screen: 'container-view' }` (`"Add chapter"`, `"Add scene"`, `"Add story"`, `"Add container"`). Creating from inside a container stays on `{ screen: 'container-view'; containerId }`.
 

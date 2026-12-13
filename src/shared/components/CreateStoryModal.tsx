@@ -15,6 +15,7 @@ import {
   useContainerKindsStore,
 } from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
+import { getErrorMessage } from '@/shared/utils/errorMessage';
 import type { Container, CreateStoryInput, StoryDetail, StoryType } from '@/types';
 import '@/design-system/tokens/colors/ink-and-paper.css';
 import '@/design-system/tokens/typography/newsreader-geist.css';
@@ -90,7 +91,7 @@ export function CreateStoryModal({
       })
       .catch((error) => {
         if (!cancelled) {
-          setContainersError(error instanceof Error ? error.message : 'Failed to load containers');
+          setContainersError(getErrorMessage(error, 'Failed to load containers'));
         }
       });
     return () => {
@@ -190,7 +191,7 @@ export function CreateStoryModal({
     } catch (error) {
       console.error('Failed to create story:', error);
       setErrors({
-        general: error instanceof Error ? error.message : 'Failed to create story',
+        general: getErrorMessage(error, 'Failed to create story'),
       });
       setIsSubmitting(false);
     }

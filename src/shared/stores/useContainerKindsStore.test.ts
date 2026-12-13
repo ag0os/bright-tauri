@@ -112,12 +112,20 @@ describe('useContainerKindsStore', () => {
     });
   });
 
-  it('falls back to a default message for non-Error rejections', async () => {
-    mockTauriInvoke('list_container_kinds', () => Promise.reject('unknown failure'));
+  it('records plain string rejections and falls back for blank or non-string rejections', async () => {
+    mockTauriInvoke('list_container_kinds', () => Promise.reject('Kinds table unavailable'));
 
-    const loaded = await useContainerKindsStore.getState().loadKinds();
+    const loadedString = await useContainerKindsStore.getState().loadKinds();
 
-    expect(loaded).toEqual([]);
+    expect(loadedString).toEqual([]);
+    expect(useContainerKindsStore.getState().error).toBe('Kinds table unavailable');
+    expect(useContainerKindsStore.getState().isLoading).toBe(false);
+
+    mockTauriInvoke('list_container_kinds', () => Promise.reject(null));
+
+    const loadedFallback = await useContainerKindsStore.getState().loadKinds();
+
+    expect(loadedFallback).toEqual([]);
     expect(useContainerKindsStore.getState().error).toBe('Failed to load container kinds');
     expect(useContainerKindsStore.getState().isLoading).toBe(false);
   });

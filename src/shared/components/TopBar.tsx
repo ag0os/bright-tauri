@@ -20,6 +20,7 @@ interface TopBarProps {
 }
 
 export function TopBar({ activeTab = 'stories', onTabChange }: TopBarProps) {
+  const currentRoute = useNavigationStore((state) => state.currentRoute);
   const navigate = useNavigationStore((state) => state.navigate);
   const { currentUniverse, universes, loadUniverses, setCurrentUniverse } = useUniverseStore();
   const { isDark, toggleTheme } = useTheme();
@@ -31,7 +32,11 @@ export function TopBar({ activeTab = 'stories', onTabChange }: TopBarProps) {
   const handleUniverseChange = (event: React.ChangeEvent<HTMLSelectElement>) => {
     const selectedUniverse = universes.find((u) => u.id === event.target.value);
     if (selectedUniverse) {
+      const previousUniverseId = currentUniverse?.id;
       setCurrentUniverse(selectedUniverse);
+      if (currentRoute.screen === 'container-view' && selectedUniverse.id !== previousUniverseId) {
+        navigate({ screen: 'stories-list' });
+      }
     }
   };
 

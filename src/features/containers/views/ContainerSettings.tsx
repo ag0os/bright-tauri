@@ -14,6 +14,7 @@ import {
 } from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
 import { useToastStore } from '@/shared/stores/useToastStore';
+import { getErrorMessage } from '@/shared/utils/errorMessage';
 import type { Container } from '@/types';
 import '@/design-system/tokens/colors/ink-and-paper.css';
 import '@/design-system/tokens/typography/newsreader-geist.css';
@@ -71,7 +72,7 @@ export function ContainerSettings() {
           containerType: loadedContainer.containerType,
         });
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'Failed to load container';
+        const message = getErrorMessage(error, 'Failed to load container');
         showError(message);
       } finally {
         setIsLoading(false);
@@ -129,7 +130,7 @@ export function ContainerSettings() {
       handleBack();
     } catch (error) {
       console.error('Failed to update container settings:', error);
-      showError(error instanceof Error ? error.message : 'Failed to update container settings');
+      showError(getErrorMessage(error, 'Failed to update container settings'));
       setIsSubmitting(false);
     }
   };

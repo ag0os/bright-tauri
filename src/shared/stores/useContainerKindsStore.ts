@@ -6,6 +6,7 @@
 
 import { create } from 'zustand';
 import { listContainerKinds } from '@/shared/api/containerKinds';
+import { getErrorMessage } from '@/shared/utils/errorMessage';
 import type { ContainerKind } from '@/types/ContainerKind';
 import type { StoryType } from '@/types/StoryType';
 
@@ -69,7 +70,7 @@ export const useContainerKindsStore = create<ContainerKindsState>((set) => ({
       set({ kinds, isLoading: false });
       return kinds;
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to load container kinds';
+      const message = getErrorMessage(error, 'Failed to load container kinds');
       set({ error: message, isLoading: false });
       return [];
     }

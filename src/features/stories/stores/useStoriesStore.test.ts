@@ -4,6 +4,7 @@
 
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { mockTauriInvoke, resetTauriMocks } from '@/test/utils';
 import type { StorySummary } from '@/types';
 import { useStoriesStore } from './useStoriesStore';
 
@@ -824,6 +825,68 @@ describe('useStoriesStore - Filter and Sort Functionality', () => {
         expect(filtered).toHaveLength(1);
         expect(filtered[0].storyType).toBe(type);
       });
+    });
+  });
+
+  describe('error message extraction', () => {
+    it('surfaces plain string rejections and generic fallbacks across all story store actions', async () => {
+      resetTauriMocks();
+      const cases: Array<{
+        command: string;
+        run: () => Promise<unknown>;
+        fallback: string;
+      }> = [
+        {
+          command: 'list_stories_by_universe',
+          run: () => useStoriesStore.getState().loadStories('u1'),
+          fallback: 'Failed to load stories',
+        },
+        {
+          command: 'create_story',
+          run: () =>
+            useStoriesStore.getState().createStory({
+              universeId: 'u1',
+              title: 'Chapter 1',
+              description: '',
+              storyType: 'chapter',
+              notes: null,
+              outline: null,
+              targetWordCount: null,
+              tags: null,
+              color: null,
+              seriesName: null,
+              containerId: null,
+              variationType: null,
+              parentVariationId: null,
+            }),
+          fallback: 'Failed to create story',
+        },
+        {
+          command: 'get_story',
+          run: () => useStoriesStore.getState().getStory('s1'),
+          fallback: 'Failed to get story',
+        },
+        {
+          command: 'update_story',
+          run: () => useStoriesStore.getState().updateStory('s1', { title: 'Renamed' }),
+          fallback: 'Failed to update story',
+        },
+        {
+          command: 'delete_story',
+          run: () => useStoriesStore.getState().deleteStory('s1'),
+          fallback: 'Failed to delete story',
+        },
+      ];
+
+      for (const { command, run, fallback } of cases) {
+        mockTauriInvoke(command, () => Promise.reject('Backend story refusal'));
+        await expect(run()).rejects.toBe('Backend story refusal');
+        expect(useStoriesStore.getState().error).toBe('Backend story refusal');
+
+        mockTauriInvoke(command, () => Promise.reject(null));
+        await expect(run()).rejects.toBeNull();
+        expect(useStoriesStore.getState().error).toBe(fallback);
+      }
     });
   });
 });

@@ -2,7 +2,9 @@
  * Contract tests for Story Settings (docs/contracts/story-settings.md).
  */
 
-import { screen, within } from '@testing-library/react';
+import { invoke } from '@tauri-apps/api/core';
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { StorySettings } from '@/features/stories/views/StorySettings';
 import { useContainerKindsStore } from '@/shared/stores/useContainerKindsStore';
@@ -184,5 +186,69 @@ describe('StorySettings Contract', () => {
       .map((option) => (option as HTMLOptionElement).value);
     expect([...values].sort()).toEqual([...backendStoryTypes].sort());
     expect(field).toHaveValue('episode');
+  });
+
+  it('STORY-SETTINGS-001 for an older story inside a work with a mismatched saved type opens on that saved type alongside the work part and submits what it shows', async () => {
+    const user = userEvent.setup();
+    const legacyScene = makeStory({
+      id: 'legacy-scene-1',
+      title: 'Old Scene',
+      storyType: 'scene',
+      containerId: 'novel-1',
+    });
+    mockTauriInvoke('get_story', legacyScene);
+    mockTauriInvoke('get_container', makeContainer('novel-1', 'novel'));
+    mockTauriInvoke('update_story', {
+      ...legacyScene,
+      title: 'Old Scene Revised',
+      storyType: 'scene',
+    });
+    useNavigationStore.setState({
+      currentRoute: { screen: 'story-settings', storyId: legacyScene.id },
+      history: [{ screen: 'stories-list' }],
+    });
+
+    const first = renderWithProviders(<StorySettings />);
+    const field = await screen.findByRole('combobox', { name: /story type/i });
+    const values = within(field)
+      .getAllByRole('option')
+      .map((option) => (option as HTMLOptionElement).value);
+    expect(values).toEqual(['chapter', 'scene']);
+    expect(field).toHaveValue('scene');
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('update_story', {
+        id: legacyScene.id,
+        input: expect.objectContaining({
+          storyType: 'scene',
+        }),
+      }),
+    );
+    first.unmount();
+
+    // The author can also correct the older story to the work's part on the same screen.
+    mockTauriInvoke('update_story', {
+      ...legacyScene,
+      storyType: 'chapter',
+    });
+    useNavigationStore.setState({
+      currentRoute: { screen: 'story-settings', storyId: legacyScene.id },
+      history: [{ screen: 'stories-list' }],
+    });
+
+    renderWithProviders(<StorySettings />);
+    const secondField = await screen.findByRole('combobox', { name: /story type/i });
+    await user.selectOptions(secondField, 'chapter');
+    expect(secondField).toHaveValue('chapter');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('update_story', {
+        id: legacyScene.id,
+        input: expect.objectContaining({
+          storyType: 'chapter',
+        }),
+      }),
+    );
   });
 });

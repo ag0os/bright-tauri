@@ -7,6 +7,7 @@
 
 import { create } from 'zustand';
 import * as api from '@/features/stories/api/stories';
+import { getErrorMessage } from '@/shared/utils/errorMessage';
 import type {
   CreateStoryInput,
   StoryDetail,
@@ -104,7 +105,7 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
       const stories = await api.listStoriesByUniverse(universeId);
       set({ stories, isLoading: false });
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to load stories';
+      const errorMessage = getErrorMessage(error, 'Failed to load stories');
       set({ error: errorMessage, isLoading: false });
       throw error;
     }
@@ -149,7 +150,7 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
       }));
       return detail;
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to create story';
+      const errorMessage = getErrorMessage(error, 'Failed to create story');
       set({ error: errorMessage, isLoading: false });
       throw error;
     }
@@ -162,7 +163,7 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
       set({ isLoading: false });
       return story;
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to get story';
+      const errorMessage = getErrorMessage(error, 'Failed to get story');
       set({ error: errorMessage, isLoading: false });
       throw error;
     }
@@ -204,7 +205,7 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
         isLoading: false,
       }));
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to update story';
+      const errorMessage = getErrorMessage(error, 'Failed to update story');
       set({ error: errorMessage, isLoading: false });
       throw error;
     }
@@ -221,7 +222,7 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
         isLoading: false,
       }));
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to delete story';
+      const errorMessage = getErrorMessage(error, 'Failed to delete story');
       set({ error: errorMessage, isLoading: false });
       throw error;
     }

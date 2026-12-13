@@ -691,4 +691,53 @@ describe('ContainerView', () => {
     pending.unmount();
     resolveSlow(createMockContainer({ id: 'slow-1', title: 'Late Container' }));
   });
+
+  it('passes the parent container universe when creating a child container even if currentUniverse differs', async () => {
+    const user = userEvent.setup();
+    const otherUniverse: Universe = {
+      ...universe,
+      id: 'universe-other',
+      name: 'Other Universe',
+    };
+    const series = createMockContainer({
+      id: 'series-parent',
+      universeId: universe.id,
+      title: 'The Tides',
+      containerType: 'series',
+    });
+    useUniverseStore.setState({
+      currentUniverse: otherUniverse,
+      universes: [universe, otherUniverse],
+    });
+    mockTauriInvoke('list_universes', [universe, otherUniverse]);
+    mockTauriInvoke('get_container', series);
+    mockTauriInvoke('list_container_children', { containers: [], stories: [] });
+    mockTauriInvoke(
+      'create_container',
+      createMockContainer({
+        id: 'child-1',
+        universeId: universe.id,
+        parentContainerId: series.id,
+        title: 'Book One',
+      }),
+    );
+
+    renderWithProviders(<ContainerView containerId={series.id} />);
+
+    const addContainerButtons = await screen.findAllByRole('button', { name: 'Add container' });
+    await user.click(addContainerButtons[0]);
+    const dialog = screen.getByRole('dialog', { name: 'Create container' });
+    await user.type(within(dialog).getByLabelText(/title/i), 'Book One');
+    await user.click(within(dialog).getByRole('button', { name: 'Create container' }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('create_container', {
+        input: expect.objectContaining({
+          universeId: universe.id,
+          parentContainerId: series.id,
+          title: 'Book One',
+        }),
+      }),
+    );
+  });
 });

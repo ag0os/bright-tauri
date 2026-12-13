@@ -156,3 +156,4 @@ Throwaway mockups: inside a work (one action, "Add chapter"); inside a grouping,
   - Public backend modules for the contract tests: accepted. Nothing to change.
   - The label lookup in `ContainerSettings.tsx` when kinds are empty: write the fallback plainly.
   - Established obligations `STORY-SETTINGS-001` and `CREATE-STORY-001`: extend them with named proofs for the Story Type field being disabled when the parent container or kinds fail to load, and for the Container field offering only Standalone without a universe or before kinds load.
+- 2026-12-13, ruling on the universe rule in the Contract: record both halves of the universe rule (switching universes while a container is open goes to the new universe's stories list; a child always takes its parent's universe) in the Public surface section and as notes under `CONTAINER-VIEW-001` and `CONTAINER-VIEW-002`, proven by backend and frontend tests, with no seventh obligation id.

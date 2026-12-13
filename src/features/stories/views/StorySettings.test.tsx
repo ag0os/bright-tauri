@@ -6,7 +6,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useContainerKindsStore } from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
 import { useToastStore } from '@/shared/stores/useToastStore';
@@ -162,11 +162,16 @@ describe('StorySettings', () => {
     ).toEqual(['chapter']);
     first.unmount();
 
-    // Non-Error rejection falls back to default message.
-    mockTauriInvoke('get_container', () => Promise.reject('raw container failure'));
+    // Plain string rejection surfaces the backend message; non-string falls back to default message.
+    mockTauriInvoke('get_container', () => Promise.reject('Container row missing'));
     const second = renderWithProviders(<StorySettings />);
-    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load parent container');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Container row missing');
     second.unmount();
+
+    mockTauriInvoke('get_container', () => Promise.reject(null));
+    const secondFallback = renderWithProviders(<StorySettings />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load parent container');
+    secondFallback.unmount();
 
     // Failure loading container kinds also locks Story type and surfaces the kinds error.
     useContainerKindsStore.setState({ kinds: [], isLoading: false, error: null });
@@ -318,5 +323,65 @@ describe('StorySettings', () => {
         .getAllByRole('option')
         .map((option) => (option as HTMLOptionElement).value),
     ).toEqual(['chapter']);
+  });
+
+  it('surfaces plain string errors and fallbacks when loading or saving a story fails', async () => {
+    const user = userEvent.setup();
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    useContainerKindsStore.setState({ kinds: definedKinds, isLoading: false, error: null });
+
+    try {
+      mockTauriInvoke('get_story', () => Promise.reject('Story row missing'));
+      const loadStr = renderWithProviders(<StorySettings />);
+      expect(await screen.findByText('Story not found')).toBeInTheDocument();
+      expect(
+        useToastStore.getState().toasts.some((toast) => toast.message === 'Story row missing'),
+      ).toBe(true);
+      loadStr.unmount();
+
+      useToastStore.setState({ toasts: [] });
+      mockTauriInvoke('get_story', () => Promise.reject(null));
+      const loadFallback = renderWithProviders(<StorySettings />);
+      expect(await screen.findByText('Story not found')).toBeInTheDocument();
+      expect(
+        useToastStore.getState().toasts.some((toast) => toast.message === 'Failed to load story'),
+      ).toBe(true);
+      loadFallback.unmount();
+
+      useToastStore.setState({ toasts: [] });
+      mockTauriInvoke(
+        'get_story',
+        createMockStoryDetail({ id: 'story-1', storyType: 'chapter', containerId: null }),
+      );
+      mockTauriInvoke('update_story', () =>
+        Promise.reject('A story inside a Novel must be a chapter.'),
+      );
+      useNavigationStore.setState({
+        currentRoute: { screen: 'story-settings', storyId: 'story-1' },
+      });
+      renderWithProviders(<StorySettings />);
+      await screen.findByRole('combobox', { name: /story type/i });
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(
+          useToastStore
+            .getState()
+            .toasts.some((toast) => toast.message === 'A story inside a Novel must be a chapter.'),
+        ).toBe(true),
+      );
+
+      useToastStore.setState({ toasts: [] });
+      mockTauriInvoke('update_story', () => Promise.reject(null));
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(
+          useToastStore
+            .getState()
+            .toasts.some((toast) => toast.message === 'Failed to update story settings'),
+        ).toBe(true),
+      );
+    } finally {
+      consoleSpy.mockRestore();
+    }
   });
 });

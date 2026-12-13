@@ -20,9 +20,12 @@ impl StoryRepository {
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
 
-        let resolved_story_type = if let Some(ref container_id) = input.container_id {
+        // A story inside a container always inherits its parent container's universe.
+        let (resolved_universe_id, resolved_story_type) = if let Some(ref container_id) =
+            input.container_id
+        {
             let container = ContainerRepository::find_by_id(db, container_id)?;
-            if let Some(kind) = find_container_kind(&container.container_type) {
+            let story_type = if let Some(kind) = find_container_kind(&container.container_type) {
                 if kind.category == ContainerKindCategory::Work {
                     let expected = kind.part_story_type.clone().unwrap_or(StoryType::Chapter);
                     let chosen = input.story_type.clone().unwrap_or_else(|| expected.clone());
@@ -43,9 +46,13 @@ impl StoryRepository {
                 }
             } else {
                 input.story_type.clone().unwrap_or(StoryType::Chapter)
-            }
+            };
+            (container.universe_id, story_type)
         } else {
-            input.story_type.clone().unwrap_or(StoryType::Chapter)
+            (
+                input.universe_id,
+                input.story_type.clone().unwrap_or(StoryType::Chapter),
+            )
         };
 
         // Generate variation_group_id if this is a new story (not a variation)
@@ -83,7 +90,7 @@ impl StoryRepository {
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
             params![
                 &id,
-                &input.universe_id,
+                &resolved_universe_id,
                 &input.title,
                 &input.description,
                 &story_type_str,
@@ -1063,5 +1070,36 @@ mod tests {
             },
         );
         assert!(wrong_change.is_err());
+    }
+
+    #[test]
+    fn test_story_in_container_inherits_parent_universe_id() {
+        let (db, _temp_dir) = setup_test_db();
+        db.execute(
+            "INSERT INTO universes (id, name, description, created_at, updated_at, status) VALUES (?, ?, ?, ?, ?, ?)",
+            params!["universe-2", "Other Universe", "Other", "2024-01-01T00:00:00Z", "2024-01-01T00:00:00Z", "active"],
+        )
+        .unwrap();
+
+        let novel = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "novel".to_string(),
+            "Parent Novel".to_string(),
+            None,
+            0,
+        )
+        .unwrap();
+
+        let mut input =
+            create_test_story_input("Chapter 1", StoryType::Chapter, Some(novel.id.clone()));
+        input.universe_id = "universe-2".to_string();
+
+        let created = StoryRepository::create(&db, input).unwrap();
+        assert_eq!(created.universe_id, "universe-1");
+        assert!(StoryRepository::list_by_universe(&db, "universe-2")
+            .unwrap()
+            .is_empty());
     }
 }

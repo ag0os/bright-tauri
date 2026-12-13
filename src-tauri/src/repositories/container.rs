@@ -25,7 +25,8 @@ impl ContainerRepository {
         let now = Utc::now().to_rfc3339();
 
         // Work containment check: works hold only their parts, never child containers.
-        if let Some(ref parent_id) = parent_container_id {
+        // A child container always inherits its parent's universe.
+        let resolved_universe_id = if let Some(ref parent_id) = parent_container_id {
             let parent = Self::find_by_id(db, parent_id)?;
             if let Some(parent_kind) = find_container_kind(&parent.container_type) {
                 if parent_kind.category == ContainerKindCategory::Work {
@@ -40,7 +41,10 @@ impl ContainerRepository {
                     )));
                 }
             }
-        }
+            parent.universe_id
+        } else {
+            universe_id
+        };
 
         // Depth Limit: Check if adding this container would exceed max nesting depth
         let depth = Self::calculate_depth(db, parent_container_id.as_deref())?;
@@ -57,7 +61,7 @@ impl ContainerRepository {
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 &id,
-                &universe_id,
+                &resolved_universe_id,
                 &parent_container_id,
                 &container_type,
                 &title,
@@ -1529,5 +1533,42 @@ mod tests {
             ContainerRepository::next_child_order(&db, &series.id).unwrap(),
             6
         );
+    }
+
+    #[test]
+    fn test_child_container_inherits_parent_universe_id() {
+        let (db, _temp_dir) = setup_test_db();
+        db.execute(
+            "INSERT INTO universes (id, name, description, created_at, updated_at, status) VALUES (?, ?, ?, ?, ?, ?)",
+            params!["universe-2", "Other Universe", "Other", "2024-01-01T00:00:00Z", "2024-01-01T00:00:00Z", "active"],
+        )
+        .unwrap();
+
+        let parent = ContainerRepository::create(
+            &db,
+            "universe-1".to_string(),
+            None,
+            "series".to_string(),
+            "Parent Series".to_string(),
+            None,
+            0,
+        )
+        .unwrap();
+
+        let child = ContainerRepository::create(
+            &db,
+            "universe-2".to_string(),
+            Some(parent.id.clone()),
+            "novel".to_string(),
+            "Child Novel".to_string(),
+            None,
+            0,
+        )
+        .unwrap();
+
+        assert_eq!(child.universe_id, "universe-1");
+        assert!(ContainerRepository::list_by_universe(&db, "universe-2")
+            .unwrap()
+            .is_empty());
     }
 }

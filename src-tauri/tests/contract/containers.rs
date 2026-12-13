@@ -845,3 +845,80 @@ fn container_view_003_reordering_containers_and_stories_persists_across_restart(
         vec![ep2_id.as_str(), ep1_id.as_str(), ep3_id.as_str()]
     );
 }
+
+#[test]
+fn container_view_001_002_children_created_inside_a_container_always_take_the_parents_universe() {
+    let (db, _temp_dir) = setup_test_db();
+
+    db.execute(
+        "INSERT INTO universes (id, name, description, created_at, updated_at, status)
+         VALUES (?, ?, ?, ?, ?, ?)",
+        params![
+            "universe-2",
+            "Inland Peaks",
+            "Mountain stories",
+            "2026-01-20T10:00:00Z",
+            "2026-01-20T10:00:00Z",
+            "active"
+        ],
+    )
+    .unwrap();
+
+    let series = container_service::create_container(
+        &db,
+        CreateContainerInput {
+            universe_id: "universe-1".to_string(),
+            parent_container_id: None,
+            container_type: "series".to_string(),
+            title: "Coastal Chronicles".to_string(),
+            description: None,
+            order: None,
+        },
+    )
+    .unwrap();
+
+    // Creating a child container with a mismatched universe_id stores the parent's universe
+    let child_novel = container_service::create_container(
+        &db,
+        CreateContainerInput {
+            universe_id: "universe-2".to_string(),
+            parent_container_id: Some(series.id.clone()),
+            container_type: "novel".to_string(),
+            title: "Harbor Book".to_string(),
+            description: None,
+            order: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(child_novel.universe_id, "universe-1");
+
+    let universe_1_containers = ContainerRepository::list_by_universe(&db, "universe-1").unwrap();
+    let universe_2_containers = ContainerRepository::list_by_universe(&db, "universe-2").unwrap();
+    assert!(universe_1_containers.iter().any(|c| c.id == child_novel.id));
+    assert!(universe_2_containers.is_empty());
+
+    // Creating a story inside a work or grouping with a mismatched universe_id stores the parent's universe
+    let mut chapter_input = make_story_input(
+        "Chapter 1",
+        Some(StoryType::Chapter),
+        Some(child_novel.id.clone()),
+    );
+    chapter_input.universe_id = "universe-2".to_string();
+    let chapter = story_service::create_story(&db, chapter_input).unwrap();
+    assert_eq!(chapter.universe_id, "universe-1");
+
+    let mut episode_input = make_story_input(
+        "Episode 1",
+        Some(StoryType::Episode),
+        Some(series.id.clone()),
+    );
+    episode_input.universe_id = "universe-2".to_string();
+    let episode = story_service::create_story(&db, episode_input).unwrap();
+    assert_eq!(episode.universe_id, "universe-1");
+
+    let universe_1_stories = StoryRepository::list_by_universe(&db, "universe-1").unwrap();
+    let universe_2_stories = StoryRepository::list_by_universe(&db, "universe-2").unwrap();
+    assert!(universe_1_stories.iter().any(|s| s.id == chapter.id));
+    assert!(universe_1_stories.iter().any(|s| s.id == episode.id));
+    assert!(universe_2_stories.is_empty());
+}

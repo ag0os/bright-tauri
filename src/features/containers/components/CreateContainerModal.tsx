@@ -13,6 +13,7 @@ import {
   useContainerKindsStore,
 } from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
+import { getErrorMessage } from '@/shared/utils/errorMessage';
 import '@/design-system/tokens/colors/ink-and-paper.css';
 import '@/design-system/tokens/typography/newsreader-geist.css';
 import '@/design-system/tokens/icons/phosphor.css';
@@ -26,6 +27,7 @@ interface CreateContainerModalProps {
   parentContainer?: {
     id: string;
     title: string;
+    universeId: string;
   };
   preferredKindId?: string | null;
   stayInContainer?: boolean;
@@ -76,7 +78,8 @@ export function CreateContainerModal({
       return;
     }
 
-    if (!currentUniverse) {
+    const targetUniverseId = parentContainer?.universeId ?? currentUniverse?.id ?? null;
+    if (!targetUniverseId) {
       setErrors({ general: 'No universe selected' });
       return;
     }
@@ -91,7 +94,7 @@ export function CreateContainerModal({
 
     try {
       const container = await createContainer({
-        universeId: currentUniverse.id,
+        universeId: targetUniverseId,
         parentContainerId: parentContainer?.id || null,
         containerType: selectedContainerType,
         title: title.trim(),
@@ -106,7 +109,7 @@ export function CreateContainerModal({
     } catch (error) {
       console.error('Failed to create container:', error);
       setErrors({
-        general: error instanceof Error ? error.message : 'Failed to create container',
+        general: getErrorMessage(error, 'Failed to create container'),
       });
       setIsSubmitting(false);
     }

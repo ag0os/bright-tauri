@@ -13,6 +13,7 @@ import { STORY_TYPE_OPTIONS } from '@/shared/config/filter-options';
 import { findContainerKind, useContainerKindsStore } from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
 import { useToastStore } from '@/shared/stores/useToastStore';
+import { getErrorMessage } from '@/shared/utils/errorMessage';
 import type { StoryType } from '@/types';
 import '@/design-system/tokens/colors/ink-and-paper.css';
 import '@/design-system/tokens/typography/newsreader-geist.css';
@@ -41,6 +42,7 @@ export function StorySettings() {
     storyType: StoryType;
     targetWordCount: string;
   } | null>(null);
+  const [savedStoryType, setSavedStoryType] = useState<StoryType | null>(null);
   const [lockedWorkPart, setLockedWorkPart] = useState<StoryType | null>(null);
   const [containerLoadError, setContainerLoadError] = useState<string | null>(null);
 
@@ -59,6 +61,7 @@ export function StorySettings() {
       setContainerLoadError(null);
       try {
         const loadedStory = await getStory(storyId);
+        setSavedStoryType(loadedStory.storyType);
         setFormData({
           title: loadedStory.title,
           description: loadedStory.description,
@@ -86,13 +89,12 @@ export function StorySettings() {
               }
             }
           } catch (error) {
-            const message =
-              error instanceof Error ? error.message : 'Failed to load parent container';
+            const message = getErrorMessage(error, 'Failed to load parent container');
             setContainerLoadError(message);
           }
         }
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'Failed to load story';
+        const message = getErrorMessage(error, 'Failed to load story');
         showError(message);
       } finally {
         setIsLoading(false);
@@ -133,7 +135,9 @@ export function StorySettings() {
   const storyTypeOptions = containerLoadError
     ? STORY_TYPE_OPTIONS.filter((option) => option.value === formData.storyType)
     : lockedWorkPart
-      ? STORY_TYPE_OPTIONS.filter((option) => option.value === lockedWorkPart)
+      ? STORY_TYPE_OPTIONS.filter(
+          (option) => option.value === lockedWorkPart || option.value === savedStoryType,
+        )
       : STORY_TYPE_OPTIONS;
 
   const generalError = errors.general || containerLoadError;
@@ -171,7 +175,7 @@ export function StorySettings() {
       handleBack();
     } catch (error) {
       console.error('Failed to update story settings:', error);
-      showError(error instanceof Error ? error.message : 'Failed to update story settings');
+      showError(getErrorMessage(error, 'Failed to update story settings'));
       setIsSubmitting(false);
     }
   };

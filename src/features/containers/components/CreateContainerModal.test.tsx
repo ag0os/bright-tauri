@@ -251,7 +251,7 @@ describe('CreateContainerModal', () => {
     renderWithProviders(
       <CreateContainerModal
         onClose={onCloseStay}
-        parentContainer={{ id: 'parent-1', title: 'The Tides' }}
+        parentContainer={{ id: 'parent-1', title: 'The Tides', universeId: 'universe-1' }}
         stayInContainer
       />,
     );
@@ -308,14 +308,22 @@ describe('CreateContainerModal', () => {
     await user.click(screen.getByRole('button', { name: 'Create container' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('No universe selected');
 
-    // Backend rejection shows error and re-enables submit; non-Error uses fallback message.
+    // Backend rejection shows Error and plain string reasons, and falls back for blank/non-string rejections.
     useUniverseStore.setState({ currentUniverse: universe });
     mockTauriInvoke('create_container', () => Promise.reject(new Error('Parent is a work')));
     await user.click(screen.getByRole('button', { name: 'Create container' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Parent is a work');
     expect(screen.getByRole('button', { name: 'Create container' })).not.toBeDisabled();
 
-    mockTauriInvoke('create_container', () => Promise.reject('raw failure'));
+    mockTauriInvoke('create_container', () =>
+      Promise.reject('A Novel holds only chapters, not child containers.'),
+    );
+    await user.click(screen.getByRole('button', { name: 'Create container' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'A Novel holds only chapters, not child containers.',
+    );
+
+    mockTauriInvoke('create_container', () => Promise.reject(null));
     await user.click(screen.getByRole('button', { name: 'Create container' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Failed to create container');
 

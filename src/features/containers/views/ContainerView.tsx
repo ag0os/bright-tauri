@@ -504,7 +504,11 @@ export function ContainerView({ containerId }: ContainerViewProps) {
 
       {showCreateContainerModal && (
         <CreateContainerModal
-          parentContainer={{ id: container.id, title: container.title }}
+          parentContainer={{
+            id: container.id,
+            title: container.title,
+            universeId: container.universeId,
+          }}
           preferredKindId={isGrouping ? currentKind.preferredContainerKind : null}
           stayInContainer={true}
           onClose={() => {

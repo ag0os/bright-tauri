@@ -6,15 +6,19 @@ import { invoke } from '@tauri-apps/api/core';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import App from '@/App';
 import { CreateContainerModal } from '@/features/containers/components/CreateContainerModal';
 import { useContainersStore } from '@/features/containers/stores/useContainersStore';
 import { ContainerSettings } from '@/features/containers/views/ContainerSettings';
 import { ContainerView } from '@/features/containers/views/ContainerView';
 import { useStoriesStore } from '@/features/stories/stores/useStoriesStore';
 import { StoriesList } from '@/features/stories/views/StoriesList';
+import { StorySettings } from '@/features/stories/views/StorySettings';
 import { useUniverseStore } from '@/features/universe/stores/useUniverseStore';
+import { CreateStoryModal } from '@/shared/components/CreateStoryModal';
 import { useContainerKindsStore } from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
+import { useToastStore } from '@/shared/stores/useToastStore';
 import {
   createMockContainer,
   createMockStoryDetail,
@@ -132,6 +136,7 @@ describe('Containers Contract', () => {
       childrenLoading: {},
     });
     useStoriesStore.setState({ stories: [], isLoading: false, error: null });
+    useToastStore.setState({ toasts: [] });
     useNavigationStore.setState({
       currentRoute: { screen: 'container-view', containerId: 'novel-1' },
       history: [],
@@ -602,5 +607,183 @@ describe('Containers Contract', () => {
 
     const rowHeadings = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
     expect(rowHeadings).toEqual(['Book Two', 'Book One', 'Episode Two', 'Episode One']);
+  });
+
+  it('CONTAINER-KINDS-002 plain string refusals from the backend reach the author on every refusable screen', async () => {
+    const user = userEvent.setup();
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      // 1. CreateContainerModal surfaces string refusal
+      const containerRefusal = 'A Novel holds only chapters, not child containers.';
+      useContainerKindsStore.setState({ kinds: definedKinds, isLoading: false, error: null });
+      mockTauriInvoke('create_container', () => Promise.reject(containerRefusal));
+
+      const createContainerView = renderWithProviders(
+        <CreateContainerModal
+          parentContainer={{ id: 'novel-1', title: 'Sea Fog', universeId: universe.id }}
+          onClose={vi.fn()}
+        />,
+      );
+      await user.type(screen.getByLabelText(/title/i), 'Nested Book');
+      await user.click(screen.getByRole('button', { name: 'Create container' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(containerRefusal);
+      createContainerView.unmount();
+
+      // 2. ContainerSettings surfaces string refusal in toast
+      const kindChangeRefusal =
+        'Cannot change to Novel because this container holds child containers. A Novel holds only chapters.';
+      useToastStore.setState({ toasts: [] });
+      useNavigationStore.setState({
+        currentRoute: { screen: 'container-settings', containerId: savedContainer.id },
+      });
+      mockTauriInvoke('get_container', savedContainer);
+      mockTauriInvoke('update_container', () => Promise.reject(kindChangeRefusal));
+
+      const containerSettingsView = renderWithProviders(<ContainerSettings />);
+      const kindField = await screen.findByRole('combobox', { name: /container type/i });
+      await user.selectOptions(kindField, 'novel');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(
+          useToastStore.getState().toasts.some((toast) => toast.message === kindChangeRefusal),
+        ).toBe(true),
+      );
+      containerSettingsView.unmount();
+
+      // 3. CreateStoryModal surfaces string refusal
+      const createStoryRefusal = 'A Novel holds only chapters.';
+      mockTauriInvoke('create_story', () => Promise.reject(createStoryRefusal));
+
+      const createStoryView = renderWithProviders(
+        <CreateStoryModal universeId={universe.id} containers={[]} onClose={vi.fn()} />,
+      );
+      await user.type(screen.getByLabelText(/title/i), 'Scene One');
+      await user.click(screen.getByRole('button', { name: 'Create story' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(createStoryRefusal);
+      createStoryView.unmount();
+
+      // 4. StorySettings surfaces string refusal in toast
+      const updateStoryRefusal = 'A story inside a Novel must be a chapter.';
+      useToastStore.setState({ toasts: [] });
+      useNavigationStore.setState({
+        currentRoute: { screen: 'story-settings', storyId: 'story-1' },
+      });
+      mockTauriInvoke(
+        'get_story',
+        createMockStoryDetail({
+          id: 'story-1',
+          storyType: 'chapter',
+          containerId: 'series-1',
+        }),
+      );
+      mockTauriInvoke('get_container', savedContainer);
+      mockTauriInvoke('update_story', () => Promise.reject(updateStoryRefusal));
+
+      const storySettingsView = renderWithProviders(<StorySettings />);
+      await screen.findByRole('combobox', { name: /story type/i });
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(
+          useToastStore.getState().toasts.some((toast) => toast.message === updateStoryRefusal),
+        ).toBe(true),
+      );
+      storySettingsView.unmount();
+
+      // 5. ContainerView reorder surfaces string refusal in alert
+      const reorderRefusal = 'Child does not belong to container';
+      const book1 = createMockContainer({ id: 'b-1', title: 'Book One', containerType: 'novel' });
+      const book2 = createMockContainer({ id: 'b-2', title: 'Book Two', containerType: 'novel' });
+      useNavigationStore.setState({
+        currentRoute: { screen: 'container-view', containerId: savedContainer.id },
+      });
+      mockTauriInvoke('list_universes', [universe]);
+      mockTauriInvoke('get_container', savedContainer);
+      mockTauriInvoke('list_container_children', { containers: [book1, book2], stories: [] });
+      mockTauriInvoke('reorder_container_children', () => Promise.reject(reorderRefusal));
+
+      const containerView = renderWithProviders(<ContainerView containerId={savedContainer.id} />);
+      await screen.findByText('Book One');
+      await user.click(screen.getByRole('button', { name: 'Move Book One down' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(reorderRefusal);
+      containerView.unmount();
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+
+  it('CONTAINER-VIEW-001 / CONTAINER-VIEW-002 switching universe while a container is open leaves for the new universe stories list and child creation uses the parent universe', async () => {
+    const user = userEvent.setup();
+    const universeB: Universe = {
+      ...universe,
+      id: 'universe-2',
+      name: 'Inland Peaks',
+    };
+    const seriesA = createMockContainer({
+      id: 'series-a',
+      universeId: universe.id,
+      containerType: 'series',
+      title: 'Coastal Chronicles',
+    });
+
+    useUniverseStore.setState({ currentUniverse: universe, universes: [universe, universeB] });
+    useNavigationStore.setState({
+      currentRoute: { screen: 'container-view', containerId: seriesA.id },
+      history: [{ screen: 'stories-list' }],
+    });
+
+    mockCommandHandler({
+      list_universes: () => [universe, universeB],
+      list_container_kinds: () => definedKinds,
+      get_container: () => seriesA,
+      list_container_children: () => ({ containers: [], stories: [] }),
+      list_stories_by_universe: () => [],
+      list_containers: () => [],
+    });
+
+    const appView = renderWithProviders(<App />);
+    expect(await screen.findByRole('heading', { name: 'Coastal Chronicles' })).toBeInTheDocument();
+
+    const universeSelect = screen.getByRole('combobox');
+    await user.selectOptions(universeSelect, universeB.id);
+
+    await waitFor(() =>
+      expect(useNavigationStore.getState().currentRoute).toEqual({ screen: 'stories-list' }),
+    );
+    expect(useUniverseStore.getState().currentUniverse?.id).toBe(universeB.id);
+    appView.unmount();
+
+    // Even if currentUniverse is universe B, creating a child inside a universe A parent sends universe A
+    useUniverseStore.setState({ currentUniverse: universeB, universes: [universe, universeB] });
+    useContainerKindsStore.setState({ kinds: definedKinds, isLoading: false, error: null });
+    mockTauriInvoke(
+      'create_container',
+      createMockContainer({
+        id: 'child-a',
+        universeId: universe.id,
+        parentContainerId: seriesA.id,
+        title: 'Harbor Book',
+      }),
+    );
+
+    renderWithProviders(
+      <CreateContainerModal
+        parentContainer={{ id: seriesA.id, title: seriesA.title, universeId: seriesA.universeId }}
+        stayInContainer={true}
+        onClose={vi.fn()}
+      />,
+    );
+    await user.type(screen.getByLabelText(/title/i), 'Harbor Book');
+    await user.click(screen.getByRole('button', { name: 'Create container' }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('create_container', {
+        input: expect.objectContaining({
+          universeId: universe.id,
+          parentContainerId: seriesA.id,
+          title: 'Harbor Book',
+        }),
+      }),
+    );
   });
 });

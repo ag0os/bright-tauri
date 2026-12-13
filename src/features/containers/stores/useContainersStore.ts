@@ -7,6 +7,7 @@
 
 import { create } from 'zustand';
 import * as api from '@/features/containers/api/containers';
+import { getErrorMessage } from '@/shared/utils/errorMessage';
 import { LRUCache } from '@/shared/utils/LRUCache';
 import type {
   Container,
@@ -98,7 +99,7 @@ export const useContainersStore = create<ContainersState>((set, get) => ({
       const containers = await api.listContainers(universeId);
       set({ containers, isLoading: false });
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to load containers';
+      const errorMessage = getErrorMessage(error, 'Failed to load containers');
       set({ error: errorMessage, isLoading: false });
       throw error;
     }
@@ -119,7 +120,7 @@ export const useContainersStore = create<ContainersState>((set, get) => ({
       }));
       return container;
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to create container';
+      const errorMessage = getErrorMessage(error, 'Failed to create container');
       set({ error: errorMessage, isLoading: false });
       throw error;
     }
@@ -132,7 +133,7 @@ export const useContainersStore = create<ContainersState>((set, get) => ({
       set({ isLoading: false });
       return container;
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to get container';
+      const errorMessage = getErrorMessage(error, 'Failed to get container');
       set({ error: errorMessage, isLoading: false });
       throw error;
     }
@@ -149,7 +150,7 @@ export const useContainersStore = create<ContainersState>((set, get) => ({
       }));
       return container;
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to update container';
+      const errorMessage = getErrorMessage(error, 'Failed to update container');
       set({ error: errorMessage, isLoading: false });
       throw error;
     }
@@ -190,7 +191,7 @@ export const useContainersStore = create<ContainersState>((set, get) => ({
         };
       });
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to delete container';
+      const errorMessage = getErrorMessage(error, 'Failed to delete container');
       set({ error: errorMessage, isLoading: false });
       throw error;
     }
@@ -212,8 +213,7 @@ export const useContainersStore = create<ContainersState>((set, get) => ({
       });
       return children;
     } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : 'Failed to load container children';
+      const errorMessage = getErrorMessage(error, 'Failed to load container children');
       set((state) => ({
         error: errorMessage,
         childrenLoading: { ...state.childrenLoading, [containerId]: false },
@@ -235,7 +235,7 @@ export const useContainersStore = create<ContainersState>((set, get) => ({
       // Success - reload to ensure sync with backend
       await get().loadContainerChildren(containerId);
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to reorder children';
+      const errorMessage = getErrorMessage(error, 'Failed to reorder children');
 
       // Rollback to original state
       if (originalChildren) {

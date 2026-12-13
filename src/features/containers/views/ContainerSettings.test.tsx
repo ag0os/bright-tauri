@@ -5,9 +5,11 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { act, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useContainerKindsStore } from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
+import { useToastStore } from '@/shared/stores/useToastStore';
 import { mockTauriInvoke, renderWithProviders, resetTauriMocks } from '@/test/utils';
 import type { Container } from '@/types';
 import type { ContainerKind } from '@/types/ContainerKind';
@@ -146,5 +148,72 @@ describe('ContainerSettings', () => {
       .getAllByRole('option')
       .map((option) => [(option as HTMLOptionElement).value, option.textContent]);
     expect(options).toEqual([['series', 'Series']]);
+  });
+
+  it('surfaces plain string errors and fallbacks when loading or saving fails', async () => {
+    const user = userEvent.setup();
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    useToastStore.setState({ toasts: [] });
+    mockTauriInvoke('list_container_kinds', definedKinds);
+
+    try {
+      // Load failure with plain string and fallback
+      mockTauriInvoke('get_container', () => Promise.reject('Container missing in DB'));
+      const loadErr = renderWithProviders(<ContainerSettings />);
+      expect(await screen.findByText('Container not found')).toBeInTheDocument();
+      expect(
+        useToastStore
+          .getState()
+          .toasts.some((toast) => toast.message === 'Container missing in DB'),
+      ).toBe(true);
+      loadErr.unmount();
+
+      useToastStore.setState({ toasts: [] });
+      mockTauriInvoke('get_container', () => Promise.reject(null));
+      const loadFallback = renderWithProviders(<ContainerSettings />);
+      expect(await screen.findByText('Container not found')).toBeInTheDocument();
+      expect(
+        useToastStore
+          .getState()
+          .toasts.some((toast) => toast.message === 'Failed to load container'),
+      ).toBe(true);
+      loadFallback.unmount();
+
+      // Update failure with plain string and fallback
+      useToastStore.setState({ toasts: [] });
+      mockTauriInvoke('get_container', container);
+      mockTauriInvoke('update_container', () =>
+        Promise.reject(
+          'Cannot change to Novel because this container holds child containers. A Novel holds only chapters.',
+        ),
+      );
+      renderWithProviders(<ContainerSettings />);
+      await screen.findByRole('combobox', { name: /container type/i });
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(
+          useToastStore
+            .getState()
+            .toasts.some(
+              (toast) =>
+                toast.message ===
+                'Cannot change to Novel because this container holds child containers. A Novel holds only chapters.',
+            ),
+        ).toBe(true),
+      );
+
+      useToastStore.setState({ toasts: [] });
+      mockTauriInvoke('update_container', () => Promise.reject(null));
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(
+          useToastStore
+            .getState()
+            .toasts.some((toast) => toast.message === 'Failed to update container settings'),
+        ).toBe(true),
+      );
+    } finally {
+      consoleSpy.mockRestore();
+    }
   });
 });

@@ -455,12 +455,19 @@ describe('CreateStoryModal', () => {
     expect(await screen.findByRole('option', { name: 'Second Universe' })).toBeInTheDocument();
     first.unmount();
 
-    mockTauriInvoke('list_containers', () => Promise.reject('raw container failure'));
+    mockTauriInvoke('list_containers', () => Promise.reject('Database locked'));
     const second = renderWithProviders(
       <CreateStoryModal universeId="universe-1" onClose={vi.fn()} />,
     );
-    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load containers');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Database locked');
     second.unmount();
+
+    mockTauriInvoke('list_containers', () => Promise.reject(null));
+    const third = renderWithProviders(
+      <CreateStoryModal universeId="universe-1" onClose={vi.fn()} />,
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load containers');
+    third.unmount();
 
     // Switching universeId cancels an in-flight resolve AND an in-flight reject so stale results never overwrite current state.
     let resolveStale!: (value: ReturnType<typeof createMockContainer>[]) => void;
@@ -569,7 +576,11 @@ describe('CreateStoryModal', () => {
     expect(screen.getByRole('button', { name: 'Create story' })).not.toBeDisabled();
     consoleSpy.mockRestore();
 
-    mockTauriInvoke('create_story', () => Promise.reject('raw failure'));
+    mockTauriInvoke('create_story', () => Promise.reject('A Novel holds only chapters.'));
+    await user.click(screen.getByRole('button', { name: 'Create story' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('A Novel holds only chapters.');
+
+    mockTauriInvoke('create_story', () => Promise.reject(null));
     await user.click(screen.getByRole('button', { name: 'Create story' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Failed to create story');
 
