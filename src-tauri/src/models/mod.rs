@@ -1,3 +1,4 @@
+pub mod command_error;
 pub mod container;
 pub mod container_kind;
 pub mod element;
@@ -5,6 +6,8 @@ pub mod story;
 pub mod story_snapshot;
 pub mod story_version;
 pub mod universe;
+
+pub use command_error::CommandError;
 
 pub use container::{
     Container, ContainerChildren, CreateContainerInput, UpdateContainerInput, MAX_NESTING_DEPTH,

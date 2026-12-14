@@ -541,14 +541,12 @@ describe('ContainerView', () => {
     });
 
     // Failed container and story reorders surface alert without crashing.
-    mockTauriInvoke('reorder_container_children', () =>
-      Promise.reject(new Error('Reorder failed')),
-    );
+    mockTauriInvoke('reorder_container_children', () => Promise.reject('Query returned no rows'));
     await user.click(screen.getByRole('button', { name: 'Move Book One down' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Reorder failed');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to reorder children');
 
     await user.click(screen.getByRole('button', { name: 'Move Ep Two up' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Reorder failed');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to reorder children');
   });
 
   it('surfaces kinds load error or unknown kind in an alert and omits add buttons while keeping children browsable', async () => {
@@ -560,12 +558,12 @@ describe('ContainerView', () => {
     const ep1 = createMockStorySummary({ id: 'e-1', title: 'Ep One', storyType: 'episode' });
 
     useContainerKindsStore.setState({ kinds: [], isLoading: false, error: null });
-    mockTauriInvoke('list_container_kinds', () => Promise.reject(new Error('Kinds unavailable')));
+    mockTauriInvoke('list_container_kinds', () => Promise.reject('Kinds unavailable'));
     mockTauriInvoke('get_container', series);
     mockTauriInvoke('list_container_children', { containers: [], stories: [ep1] });
 
     const failedKinds = renderWithProviders(<ContainerView containerId={series.id} />);
-    expect(await screen.findByRole('alert')).toHaveTextContent('Kinds unavailable');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load container kinds');
     expect(screen.getByText('Ep One')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /add story/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /add container/i })).not.toBeInTheDocument();

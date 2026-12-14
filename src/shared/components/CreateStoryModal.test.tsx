@@ -425,11 +425,11 @@ describe('CreateStoryModal', () => {
   });
 
   it('loads containers when omitted, ignores stale responses on universe change, and surfaces container-load errors cleanly', async () => {
-    mockTauriInvoke('list_containers', () => Promise.reject(new Error('Containers failed')));
+    mockTauriInvoke('list_containers', () => Promise.reject('Query returned no rows'));
     const first = renderWithProviders(
       <CreateStoryModal universeId="universe-1" onClose={vi.fn()} />,
     );
-    expect(await screen.findByRole('alert')).toHaveTextContent('Containers failed');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load containers');
     expect(invoke).toHaveBeenCalledWith('list_containers', { universeId: 'universe-1' });
 
     // Switching universeId clears prior containersError while the next request is pending.
@@ -463,7 +463,7 @@ describe('CreateStoryModal', () => {
     const second = renderWithProviders(
       <CreateStoryModal universeId="universe-1" onClose={vi.fn()} />,
     );
-    expect(await screen.findByRole('alert')).toHaveTextContent('Database locked');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load containers');
     second.unmount();
 
     mockTauriInvoke('list_containers', () => Promise.reject(null));
@@ -529,14 +529,14 @@ describe('CreateStoryModal', () => {
   it('validates title, missing universe, backdrop close, and surfaces kinds or submit errors', async () => {
     const user = userEvent.setup();
     useContainerKindsStore.setState({ kinds: [], isLoading: false, error: null });
-    mockTauriInvoke('list_container_kinds', () => Promise.reject(new Error('Kinds failed')));
+    mockTauriInvoke('list_container_kinds', () => Promise.reject('Kinds failed'));
 
     const onClose = vi.fn();
     const { unmount } = renderWithProviders(
       <CreateStoryModal universeId="universe-1" containers={[]} onClose={onClose} />,
     );
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Kinds failed');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load container kinds');
     const containerField = screen.getByRole('combobox', { name: /container/i });
     expect(within(containerField).getAllByRole('option')).toHaveLength(1);
 
@@ -573,16 +573,19 @@ describe('CreateStoryModal', () => {
 
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     view.rerender(<CreateStoryModal universeId="universe-1" containers={[]} onClose={vi.fn()} />);
-    mockTauriInvoke('create_story', () => Promise.reject(new Error('Work rejects story type')));
+    const workRefusal = { kind: 'refusal', message: 'A Novel holds only chapters.' };
+    mockTauriInvoke('create_story', () => Promise.reject(workRefusal));
     await user.click(screen.getByRole('button', { name: 'Create story' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Work rejects story type');
-    expect(consoleSpy).toHaveBeenCalledWith('Failed to create story:', expect.any(Error));
+    expect(await screen.findByRole('alert')).toHaveTextContent('A Novel holds only chapters.');
+    expect(consoleSpy).toHaveBeenCalledWith('Failed to create story:', workRefusal);
     expect(screen.getByRole('button', { name: 'Create story' })).not.toBeDisabled();
     consoleSpy.mockRestore();
 
-    mockTauriInvoke('create_story', () => Promise.reject('A Novel holds only chapters.'));
+    mockTauriInvoke('create_story', () =>
+      Promise.reject({ kind: 'internal', message: 'FOREIGN KEY constraint failed' }),
+    );
     await user.click(screen.getByRole('button', { name: 'Create story' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('A Novel holds only chapters.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to create story');
 
     mockTauriInvoke('create_story', () => Promise.reject(null));
     await user.click(screen.getByRole('button', { name: 'Create story' }));

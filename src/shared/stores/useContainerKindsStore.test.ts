@@ -101,7 +101,7 @@ describe('useContainerKindsStore', () => {
     expect(useContainerKindsStore.getState().kinds).toEqual(sampleKinds);
   });
 
-  it('records Error messages when loading container kinds fails', async () => {
+  it('records the general fallback when loading container kinds rejects with an Error', async () => {
     mockTauriInvoke('list_container_kinds', () =>
       Promise.reject(new Error('Database unavailable')),
     );
@@ -112,26 +112,20 @@ describe('useContainerKindsStore', () => {
     expect(useContainerKindsStore.getState()).toMatchObject({
       kinds: [],
       isLoading: false,
-      error: 'Database unavailable',
+      error: 'Failed to load container kinds',
     });
   });
 
-  it('records plain string rejections and falls back for blank or non-string rejections', async () => {
-    mockTauriInvoke('list_container_kinds', () => Promise.reject('Kinds table unavailable'));
+  it('falls back to the general message for plain string, blank, and null rejections', async () => {
+    for (const rejection of ['Kinds table unavailable', '', '   ', null]) {
+      mockTauriInvoke('list_container_kinds', () => Promise.reject(rejection));
 
-    const loadedString = await useContainerKindsStore.getState().loadKinds();
+      const loaded = await useContainerKindsStore.getState().loadKinds();
 
-    expect(loadedString).toEqual([]);
-    expect(useContainerKindsStore.getState().error).toBe('Kinds table unavailable');
-    expect(useContainerKindsStore.getState().isLoading).toBe(false);
-
-    mockTauriInvoke('list_container_kinds', () => Promise.reject(null));
-
-    const loadedFallback = await useContainerKindsStore.getState().loadKinds();
-
-    expect(loadedFallback).toEqual([]);
-    expect(useContainerKindsStore.getState().error).toBe('Failed to load container kinds');
-    expect(useContainerKindsStore.getState().isLoading).toBe(false);
+      expect(loaded).toEqual([]);
+      expect(useContainerKindsStore.getState().error).toBe('Failed to load container kinds');
+      expect(useContainerKindsStore.getState().isLoading).toBe(false);
+    }
   });
 
   it('finds a kind by id and formats labels with fallback capitalization', () => {

@@ -1,16 +1,16 @@
 use crate::db::Database;
-use crate::models::{CreateStoryInput, Story, StoryDetail, UpdateStoryInput};
+use crate::models::{CommandError, CreateStoryInput, Story, StoryDetail, UpdateStoryInput};
 use crate::repositories::{StoryRepository, StorySnapshotRepository, StoryVersionRepository};
 use crate::services::format_repo_error;
 
 /// Create a story with full versioning initialization (story + version + snapshot + pointers).
 /// All operations are wrapped in a transaction for atomicity.
-pub fn create_story(db: &Database, input: CreateStoryInput) -> Result<StoryDetail, String> {
+pub fn create_story(db: &Database, input: CreateStoryInput) -> Result<StoryDetail, CommandError> {
     {
         let conn = db.connection();
         let conn = conn.lock().unwrap();
         conn.execute("BEGIN TRANSACTION", [])
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| CommandError::Internal(e.to_string()))?;
     }
 
     let story = match StoryRepository::create(db, input) {
@@ -29,7 +29,7 @@ pub fn create_story(db: &Database, input: CreateStoryInput) -> Result<StoryDetai
             let conn = db.connection();
             let conn = conn.lock().unwrap();
             let _ = conn.execute("ROLLBACK", []);
-            return Err(e.to_string());
+            return Err(CommandError::Internal(e.to_string()));
         }
     };
 
@@ -39,7 +39,7 @@ pub fn create_story(db: &Database, input: CreateStoryInput) -> Result<StoryDetai
             let conn = db.connection();
             let conn = conn.lock().unwrap();
             let _ = conn.execute("ROLLBACK", []);
-            return Err(e.to_string());
+            return Err(CommandError::Internal(e.to_string()));
         }
     };
 
@@ -47,27 +47,29 @@ pub fn create_story(db: &Database, input: CreateStoryInput) -> Result<StoryDetai
         let conn = db.connection();
         let conn = conn.lock().unwrap();
         let _ = conn.execute("ROLLBACK", []);
-        return Err(e.to_string());
+        return Err(CommandError::Internal(e.to_string()));
     }
 
     if let Err(e) = StoryRepository::set_active_snapshot(db, &story.id, &snapshot.id) {
         let conn = db.connection();
         let conn = conn.lock().unwrap();
         let _ = conn.execute("ROLLBACK", []);
-        return Err(e.to_string());
+        return Err(CommandError::Internal(e.to_string()));
     }
 
     {
         let conn = db.connection();
         let conn = conn.lock().unwrap();
-        conn.execute("COMMIT", []).map_err(|e| e.to_string())?;
+        conn.execute("COMMIT", [])
+            .map_err(|e| CommandError::Internal(e.to_string()))?;
     }
 
-    let mut result = StoryRepository::find_by_id(db, &story.id).map_err(|e| e.to_string())?;
+    let mut result = StoryRepository::find_by_id(db, &story.id)
+        .map_err(|e| CommandError::Internal(e.to_string()))?;
     result.active_version = Some(version);
     result.active_snapshot = Some(snapshot);
 
-    StoryDetail::from_story(result)
+    StoryDetail::from_story(result).map_err(CommandError::Internal)
 }
 
 /// Get a story by ID with active version and snapshot populated inline.
@@ -90,7 +92,11 @@ pub fn get_story(db: &Database, id: &str) -> Result<StoryDetail, String> {
 }
 
 /// Update story metadata, enforcing work part-type rules.
-pub fn update_story(db: &Database, id: &str, input: UpdateStoryInput) -> Result<Story, String> {
+pub fn update_story(
+    db: &Database,
+    id: &str,
+    input: UpdateStoryInput,
+) -> Result<Story, CommandError> {
     StoryRepository::update(db, id, input).map_err(format_repo_error)
 }
 
@@ -208,6 +214,9 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert_eq!(refused, "A story inside a Novel must be a chapter.");
+        assert_eq!(
+            refused,
+            CommandError::Refusal("A story inside a Novel must be a chapter.".to_string())
+        );
     }
 }

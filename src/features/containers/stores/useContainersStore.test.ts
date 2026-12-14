@@ -166,8 +166,7 @@ describe('useContainersStore - Optimistic Reordering', () => {
     });
 
     // Mock backend error
-    const backendError = new Error('Backend reorder failed');
-    vi.mocked(invoke).mockRejectedValue(backendError);
+    vi.mocked(invoke).mockRejectedValue('Query returned no rows');
 
     // Get the store functions
     const { reorderChildren, getContainerChildren } = useContainersStore.getState();
@@ -193,7 +192,7 @@ describe('useContainersStore - Optimistic Reordering', () => {
     expect(childrenAfterError?.containers[1].id).toBe(originalOrder[1]);
 
     // Verify error was set in store
-    expect(useContainersStore.getState().error).toBe('Backend reorder failed');
+    expect(useContainersStore.getState().error).toBe('Failed to reorder children');
   });
 
   it('optimistically updates story order immediately', async () => {
@@ -312,11 +311,11 @@ describe('useContainersStore - Optimistic Reordering', () => {
   });
 
   it('handles container creation failure and sets error state', async () => {
-    // Mock backend error
-    const backendError = new Error(
-      'Cannot add child container to a container that already has stories',
-    );
-    vi.mocked(invoke).mockRejectedValue(backendError);
+    // Mock backend refusal
+    vi.mocked(invoke).mockRejectedValue({
+      kind: 'refusal',
+      message: 'A Novel holds only chapters, not child containers.',
+    });
 
     // Get the store function
     const { createContainer } = useContainersStore.getState();
@@ -339,7 +338,7 @@ describe('useContainersStore - Optimistic Reordering', () => {
 
     // Verify error was set in store
     const state = useContainersStore.getState();
-    expect(state.error).toBe('Cannot add child container to a container that already has stories');
+    expect(state.error).toBe('A Novel holds only chapters, not child containers.');
 
     // Verify isLoading is false
     expect(state.isLoading).toBe(false);
@@ -357,10 +356,11 @@ describe('useContainersStore - Optimistic Reordering', () => {
     });
   });
 
-  it('surfaces plain string rejections and generic fallbacks across all container store actions', async () => {
+  it('surfaces tagged refusals and general fallbacks across all container store actions', async () => {
     const cases: Array<{
       run: () => Promise<unknown>;
       fallback: string;
+      refusable?: boolean;
     }> = [
       {
         run: () => useContainersStore.getState().loadContainers('u1'),
@@ -377,6 +377,7 @@ describe('useContainersStore - Optimistic Reordering', () => {
             order: null,
           }),
         fallback: 'Failed to create container',
+        refusable: true,
       },
       {
         run: () => useContainersStore.getState().getContainer('c1'),
@@ -391,6 +392,7 @@ describe('useContainersStore - Optimistic Reordering', () => {
             order: null,
           }),
         fallback: 'Failed to update container',
+        refusable: true,
       },
       {
         run: () => useContainersStore.getState().deleteContainer('c1'),
@@ -406,10 +408,22 @@ describe('useContainersStore - Optimistic Reordering', () => {
       },
     ];
 
-    for (const { run, fallback } of cases) {
-      vi.mocked(invoke).mockRejectedValueOnce('Backend reason');
-      await expect(run()).rejects.toBe('Backend reason');
-      expect(useContainersStore.getState().error).toBe('Backend reason');
+    for (const { run, fallback, refusable } of cases) {
+      if (refusable) {
+        const refusal = { kind: 'refusal', message: 'A Novel holds only chapters.' };
+        vi.mocked(invoke).mockRejectedValueOnce(refusal);
+        await expect(run()).rejects.toEqual(refusal);
+        expect(useContainersStore.getState().error).toBe('A Novel holds only chapters.');
+
+        const internal = { kind: 'internal', message: 'Query returned no rows' };
+        vi.mocked(invoke).mockRejectedValueOnce(internal);
+        await expect(run()).rejects.toEqual(internal);
+        expect(useContainersStore.getState().error).toBe(fallback);
+      } else {
+        vi.mocked(invoke).mockRejectedValueOnce('Query returned no rows');
+        await expect(run()).rejects.toBe('Query returned no rows');
+        expect(useContainersStore.getState().error).toBe(fallback);
+      }
 
       vi.mocked(invoke).mockRejectedValueOnce(null);
       await expect(run()).rejects.toBeNull();

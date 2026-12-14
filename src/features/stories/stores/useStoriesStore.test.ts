@@ -829,12 +829,13 @@ describe('useStoriesStore - Filter and Sort Functionality', () => {
   });
 
   describe('error message extraction', () => {
-    it('surfaces plain string rejections and generic fallbacks across all story store actions', async () => {
+    it('surfaces tagged refusals and general fallbacks across all story store actions', async () => {
       resetTauriMocks();
       const cases: Array<{
         command: string;
         run: () => Promise<unknown>;
         fallback: string;
+        refusable?: boolean;
       }> = [
         {
           command: 'list_stories_by_universe',
@@ -860,6 +861,7 @@ describe('useStoriesStore - Filter and Sort Functionality', () => {
               parentVariationId: null,
             }),
           fallback: 'Failed to create story',
+          refusable: true,
         },
         {
           command: 'get_story',
@@ -870,6 +872,7 @@ describe('useStoriesStore - Filter and Sort Functionality', () => {
           command: 'update_story',
           run: () => useStoriesStore.getState().updateStory('s1', { title: 'Renamed' }),
           fallback: 'Failed to update story',
+          refusable: true,
         },
         {
           command: 'delete_story',
@@ -878,10 +881,22 @@ describe('useStoriesStore - Filter and Sort Functionality', () => {
         },
       ];
 
-      for (const { command, run, fallback } of cases) {
-        mockTauriInvoke(command, () => Promise.reject('Backend story refusal'));
-        await expect(run()).rejects.toBe('Backend story refusal');
-        expect(useStoriesStore.getState().error).toBe('Backend story refusal');
+      for (const { command, run, fallback, refusable } of cases) {
+        if (refusable) {
+          const refusal = { kind: 'refusal', message: 'A Novel holds only chapters.' };
+          mockTauriInvoke(command, () => Promise.reject(refusal));
+          await expect(run()).rejects.toEqual(refusal);
+          expect(useStoriesStore.getState().error).toBe('A Novel holds only chapters.');
+
+          const internal = { kind: 'internal', message: 'Query returned no rows' };
+          mockTauriInvoke(command, () => Promise.reject(internal));
+          await expect(run()).rejects.toEqual(internal);
+          expect(useStoriesStore.getState().error).toBe(fallback);
+        } else {
+          mockTauriInvoke(command, () => Promise.reject('Query returned no rows'));
+          await expect(run()).rejects.toBe('Query returned no rows');
+          expect(useStoriesStore.getState().error).toBe(fallback);
+        }
 
         mockTauriInvoke(command, () => Promise.reject(null));
         await expect(run()).rejects.toBeNull();

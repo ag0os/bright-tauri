@@ -415,13 +415,11 @@ describe('StoriesList - Filter UI', () => {
 
     it('falls back cleanly while loading kinds and surfaces errors if loading kinds fails', async () => {
       useContainerKindsStore.setState({ kinds: [], isLoading: false, error: null });
-      mockTauriInvoke('list_container_kinds', () =>
-        Promise.reject(new Error('Failed to load kinds')),
-      );
+      mockTauriInvoke('list_container_kinds', () => Promise.reject('Kinds unavailable'));
 
       renderWithProviders(<StoriesList />);
 
-      expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load kinds');
+      expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load container kinds');
       expect(screen.getByRole('button', { name: /new container/i })).toHaveAttribute(
         'title',
         'Create a container',

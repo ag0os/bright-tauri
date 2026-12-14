@@ -1,11 +1,16 @@
 use crate::db::Database;
-use crate::models::{CreateStoryInput, Story, StoryDetail, StorySummary, UpdateStoryInput};
+use crate::models::{
+    CommandError, CreateStoryInput, Story, StoryDetail, StorySummary, UpdateStoryInput,
+};
 use crate::repositories::StoryRepository;
 use crate::services::story_service;
 use tauri::State;
 
 #[tauri::command]
-pub fn create_story(db: State<Database>, input: CreateStoryInput) -> Result<StoryDetail, String> {
+pub fn create_story(
+    db: State<Database>,
+    input: CreateStoryInput,
+) -> Result<StoryDetail, CommandError> {
     story_service::create_story(&db, input)
 }
 
@@ -39,7 +44,7 @@ pub fn update_story(
     db: State<Database>,
     id: String,
     input: UpdateStoryInput,
-) -> Result<Story, String> {
+) -> Result<Story, CommandError> {
     story_service::update_story(&db, &id, input)
 }
 
@@ -52,7 +57,7 @@ pub fn delete_story(db: State<Database>, id: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use crate::db::Database;
-    use crate::models::{CreateStoryInput, StoryDetail, StoryType};
+    use crate::models::{CommandError, CreateStoryInput, StoryDetail, StoryType};
     use crate::repositories::{StoryRepository, StorySnapshotRepository, StoryVersionRepository};
     use crate::services::story_service;
     use rusqlite::params;
@@ -108,7 +113,7 @@ mod tests {
     fn create_story_internal(
         db: &Database,
         input: CreateStoryInput,
-    ) -> Result<StoryDetail, String> {
+    ) -> Result<StoryDetail, CommandError> {
         story_service::create_story(db, input)
     }
 

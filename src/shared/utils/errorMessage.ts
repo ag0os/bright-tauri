@@ -1,15 +1,21 @@
+import type { CommandError } from '@/types/CommandError';
+
+function isRefusalError(error: unknown): error is Extract<CommandError, { kind: 'refusal' }> {
+  if (typeof error !== 'object' || error === null) {
+    return false;
+  }
+  const candidate = error as { kind?: unknown; message?: unknown };
+  return candidate.kind === 'refusal' && typeof candidate.message === 'string';
+}
+
 /**
- * Extract an author-facing error message from a rejected Tauri command or Error.
- *
- * Tauri commands returning `Result<_, String>` reject with a plain string rather
- * than an `Error` instance, so both shapes must be surfaced before falling back.
+ * Return the backend refusal message when a Tauri command rejects with a tagged
+ * `{ kind: 'refusal', message }` error, or the action's general fallback message
+ * for any other failure (internal errors, database errors, argument errors).
  */
 export function getErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message.trim().length > 0) {
+  if (isRefusalError(error) && error.message.trim().length > 0) {
     return error.message;
-  }
-  if (typeof error === 'string' && error.trim().length > 0) {
-    return error;
   }
   return fallback;
 }

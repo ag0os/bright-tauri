@@ -2,7 +2,9 @@
 component: containers
 covers:
   - src-tauri/src/config/container_kinds.json
+  - src-tauri/src/models/command_error.rs
   - src-tauri/src/models/container_kind.rs
+  - src-tauri/src/services/mod.rs
   - src-tauri/src/services/container_service.rs
   - src-tauri/src/services/story_service.rs
   - src-tauri/src/commands/container.rs
@@ -23,6 +25,8 @@ covers:
   - src/features/containers/views/ContainerSettings.tsx
   - src/features/containers/components/ContainerCard.tsx
   - src/features/containers/views/ContainerView.tsx
+  - src/features/stories/api/stories.ts
+  - src/features/stories/stores/useStoriesStore.ts
   - src/features/stories/views/StoriesList.tsx
 depends_on: []
 tests:
@@ -89,28 +93,28 @@ Proof: Backend persistence test named `container_view_003_reordering_containers_
 ### Tauri commands
 
 - `list_container_kinds() -> ContainerKind[]`: returns the bundled container kinds (`novel`, `screenplay`, `series`, `collection`) with their category, icon, part metadata, and preferred child types.
-- `create_container(input: CreateContainerInput) -> Result<Container, String>`: creates a container of a defined kind; refuses empty or whitespace-only titles, titles over 255 bytes, unknown kinds, child containers inside works, and nesting past depth 10. When `parentContainerId` is set, the child inherits its parent's universe and, when `order` is omitted, appends after existing sibling containers.
+- `create_container(input: CreateContainerInput) -> Result<Container, CommandError>`: creates a container of a defined kind; refuses empty or whitespace-only titles, titles over 255 bytes, unknown kinds, child containers inside works, and nesting past depth 10 with `CommandError::Refusal` (shown verbatim). Technical failures return `CommandError::Internal` and screens show the action's general error message. When `parentContainerId` is set, the child inherits its parent's universe and, when `order` is omitted, appends after existing sibling containers.
 - `get_container(id: string) -> Result<Container, String>`: returns one container by ID.
 - `list_containers(universeId: string) -> Result<Container[], String>`: lists containers in a universe.
 - `list_container_children(containerId: string) -> Result<ContainerChildren, String>`: returns `{ containers: Container[], stories: StorySummary[] }` ordered by each table's `"order"` column.
-- `update_container(id: string, input: UpdateContainerInput) -> Result<Container, String>`: updates container fields; validates `containerType` against defined kinds and refuses kind changes whose existing children would violate the target work's part rule (saving without changing `containerType` is allowed).
+- `update_container(id: string, input: UpdateContainerInput) -> Result<Container, CommandError>`: updates container fields; validates `containerType` against defined kinds and refuses kind changes whose existing children would violate the target work's part rule with `CommandError::Refusal` (saving without changing `containerType` is allowed). Technical failures return `CommandError::Internal` and screens show the action's general error message.
 - `delete_container(id: string) -> Result<string[], String>`: deletes a container and its descendants, returning deleted container IDs.
 - `reorder_container_children(parentId: string, childIds: string[]) -> Result<void, String>`: given every child ID of `parentId` once, persists sequential 0-based `"order"` values for both child containers and child stories of `parentId` in one transaction, rolling back if any ID is missing or belongs to another parent.
 - Story commands governed by container rules:
-  - `create_story(input: CreateStoryInput) -> Result<StoryDetail, String>`: defaults `storyType` to the work's part when omitted inside a work; refuses disallowed story types inside a work; when `containerId` is set, inherits the parent container's universe and appends using sequential `"order"`.
-  - `update_story(id: string, input: UpdateStoryInput) -> Result<Story, String>`: refuses changing `storyType` to a disallowed type for a story inside a work.
+  - `create_story(input: CreateStoryInput) -> Result<StoryDetail, CommandError>`: defaults `storyType` to the work's part when omitted inside a work; refuses disallowed story types inside a work with `CommandError::Refusal`; technical failures return `CommandError::Internal` and screens show the action's general error message; when `containerId` is set, inherits the parent container's universe and appends using sequential `"order"`.
+  - `update_story(id: string, input: UpdateStoryInput) -> Result<Story, CommandError>`: refuses changing `storyType` to a disallowed type for a story inside a work with `CommandError::Refusal`; technical failures return `CommandError::Internal` and screens show the action's general error message.
 
 ### Screen entry points
 
 - Route `{ screen: 'container-view'; containerId: string }`: opens a container screen displaying work actions (`"Add chapter"` / `"Add scene"`) or grouping actions (`"Add story"` and `"Add container"`), ordered child lists with move up/down controls, and navigation into child containers, stories, and container settings. Switching the active universe in the top bar navigates to `{ screen: 'stories-list' }` for the new universe.
-- Route `{ screen: 'container-settings'; containerId: string }`: edits container title, non-empty description, and kind (drawn from `list_container_kinds`).
+- Route `{ screen: 'container-settings'; containerId: string }`: edits container title, non-empty description (known limitation: clearing a description does not persist; not fixed in this pull request), and kind (drawn from `list_container_kinds`).
 - Creation dialogs entered from `{ screen: 'stories-list' }` (`"New Container"`, `"New Story"`, and `"Create Your First Story"` when empty) and `{ screen: 'container-view' }` (`"Add chapter"`, `"Add scene"`, `"Add story"`, `"Add container"`). Creating from inside a container stays on `{ screen: 'container-view'; containerId }`.
 
 ### Persisted data and shared types
 
 - SQLite `containers` table: `id TEXT`, `universe_id TEXT`, `parent_container_id TEXT`, `container_type TEXT` (one of the defined kind IDs), `title TEXT`, `description TEXT`, `"order" INTEGER`, `created_at TEXT`, `updated_at TEXT`.
 - SQLite `stories` table: `container_id TEXT` (nullable FK to `containers.id`), `story_type TEXT` (one of `chapter`, `scene`, `short-story`, `episode`, `poem`, `outline`, `treatment`, `script`), `"order" INTEGER`. Schema migration v3 renames stored `'screenplay'` values in `stories.story_type` to `'script'`.
-- Generated TypeScript types: `ContainerKind`, `ContainerKindCategory` (`'work' | 'grouping'`), `Container`, `ContainerChildren`, `CreateContainerInput`, `UpdateContainerInput`, and `StoryType`.
+- Generated TypeScript types: `CommandError` (`{ kind: 'refusal'; message: string } | { kind: 'internal'; message: string }`), `ContainerKind`, `ContainerKindCategory` (`'work' | 'grouping'`), `Container`, `ContainerChildren`, `CreateContainerInput`, `UpdateContainerInput`, and `StoryType`.
 
 ## Decisions
 

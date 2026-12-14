@@ -1,7 +1,7 @@
 use crate::db::Database;
 use crate::models::{
-    container_kinds, find_container_kind, valid_container_kind_list, Container, ContainerKind,
-    ContainerKindCategory, CreateContainerInput, UpdateContainerInput,
+    container_kinds, find_container_kind, valid_container_kind_list, CommandError, Container,
+    ContainerKind, ContainerKindCategory, CreateContainerInput, UpdateContainerInput,
 };
 use crate::repositories::{ContainerRepository, StoryRepository};
 use crate::services::format_repo_error;
@@ -11,12 +11,12 @@ pub fn list_container_kinds() -> Vec<ContainerKind> {
     container_kinds().to_vec()
 }
 
-fn validate_container_kind(kind: &str) -> Result<&'static ContainerKind, String> {
+fn validate_container_kind(kind: &str) -> Result<&'static ContainerKind, CommandError> {
     find_container_kind(kind).ok_or_else(|| {
-        format!(
+        CommandError::Refusal(format!(
             "Invalid container type: {kind}. Must be one of: {}",
             valid_container_kind_list()
-        )
+        ))
     })
 }
 
@@ -24,7 +24,7 @@ fn validate_kind_change_for_children(
     db: &Database,
     container_id: &str,
     target_kind: &ContainerKind,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     if target_kind.category != ContainerKindCategory::Work {
         return Ok(());
     }
@@ -35,47 +35,51 @@ fn validate_kind_change_for_children(
         .unwrap_or("its parts")
         .to_lowercase();
 
-    let child_containers =
-        ContainerRepository::list_children(db, container_id).map_err(|e| e.to_string())?;
+    let child_containers = ContainerRepository::list_children(db, container_id)
+        .map_err(|e| CommandError::Internal(e.to_string()))?;
     if !child_containers.is_empty() {
-        return Err(format!(
+        return Err(CommandError::Refusal(format!(
             "Cannot change to {} because this container holds child containers. A {} holds only {}.",
             target_kind.label, target_kind.label, parts
-        ));
+        )));
     }
 
-    let child_stories =
-        StoryRepository::list_by_container(db, container_id).map_err(|e| e.to_string())?;
+    let child_stories = StoryRepository::list_by_container(db, container_id)
+        .map_err(|e| CommandError::Internal(e.to_string()))?;
     if child_stories
         .iter()
         .any(|story| Some(story.story_type.clone()) != target_kind.part_story_type)
     {
-        return Err(format!(
+        return Err(CommandError::Refusal(format!(
             "Cannot change to {} because this container holds stories other than {}. A {} holds only {}.",
             target_kind.label, parts, target_kind.label, parts
-        ));
+        )));
     }
 
     Ok(())
 }
 
 /// Validate inputs and create a container.
-pub fn create_container(db: &Database, input: CreateContainerInput) -> Result<Container, String> {
+pub fn create_container(
+    db: &Database,
+    input: CreateContainerInput,
+) -> Result<Container, CommandError> {
     let trimmed_title = input.title.trim();
     if trimmed_title.is_empty() {
-        return Err("Title cannot be empty".to_string());
+        return Err(CommandError::Refusal("Title cannot be empty".to_string()));
     }
     if input.title.len() > 255 {
-        return Err("Title too long (max 255 characters)".to_string());
+        return Err(CommandError::Refusal(
+            "Title too long (max 255 characters)".to_string(),
+        ));
     }
 
     validate_container_kind(&input.container_type)?;
 
     let order = match (input.order, input.parent_container_id.as_deref()) {
         (Some(explicit), _) => explicit,
-        (None, Some(parent_id)) => {
-            ContainerRepository::next_child_order(db, parent_id).map_err(|e| e.to_string())?
-        }
+        (None, Some(parent_id)) => ContainerRepository::next_child_order(db, parent_id)
+            .map_err(|e| CommandError::Internal(e.to_string()))?,
         (None, None) => 0,
     };
 
@@ -96,7 +100,7 @@ pub fn update_container(
     db: &Database,
     id: &str,
     input: UpdateContainerInput,
-) -> Result<Container, String> {
+) -> Result<Container, CommandError> {
     if let Some(ref container_type) = input.container_type {
         let target_kind = validate_container_kind(container_type)?;
         let existing = ContainerRepository::find_by_id(db, id).map_err(format_repo_error)?;
@@ -172,13 +176,19 @@ mod tests {
         let (db, _temp_dir) = setup_test_db();
 
         let empty = create_container(&db, make_create_input("novel", "   "));
-        assert_eq!(empty.unwrap_err(), "Title cannot be empty");
+        assert_eq!(
+            empty.unwrap_err(),
+            CommandError::Refusal("Title cannot be empty".to_string())
+        );
 
         let exact_max = create_container(&db, make_create_input("novel", &"a".repeat(255)));
         assert!(exact_max.is_ok());
 
         let too_long = create_container(&db, make_create_input("novel", &"a".repeat(256)));
-        assert_eq!(too_long.unwrap_err(), "Title too long (max 255 characters)");
+        assert_eq!(
+            too_long.unwrap_err(),
+            CommandError::Refusal("Title too long (max 255 characters)".to_string())
+        );
     }
 
     #[test]
@@ -195,9 +205,13 @@ mod tests {
         assert_eq!(default_order.order, 0);
 
         let invalid = create_container(&db, make_create_input("book", "Bad Kind"));
-        let err = invalid.unwrap_err();
-        assert!(err.contains("Invalid container type: book"));
-        assert!(err.contains("novel, screenplay, series, collection"));
+        assert_eq!(
+            invalid.unwrap_err(),
+            CommandError::Refusal(
+                "Invalid container type: book. Must be one of: novel, screenplay, series, collection"
+                    .to_string()
+            )
+        );
     }
 
     #[test]
@@ -246,9 +260,13 @@ mod tests {
                 order: None,
             },
         );
-        let err = rejected.unwrap_err();
-        assert!(err.contains("Invalid container type: book"));
-        assert!(err.contains("novel, screenplay, series, collection"));
+        assert_eq!(
+            rejected.unwrap_err(),
+            CommandError::Refusal(
+                "Invalid container type: book. Must be one of: novel, screenplay, series, collection"
+                    .to_string()
+            )
+        );
 
         let stored = ContainerRepository::find_by_id(&db, &created.id).unwrap();
         assert_eq!(stored.container_type, "screenplay");
@@ -285,9 +303,13 @@ mod tests {
                 order: None,
             },
         );
-        assert!(to_novel
-            .unwrap_err()
-            .contains("Cannot change to Novel because this container holds child containers"));
+        assert_eq!(
+            to_novel.unwrap_err(),
+            CommandError::Refusal(
+                "Cannot change to Novel because this container holds child containers. A Novel holds only chapters."
+                    .to_string()
+            )
+        );
 
         // Changing a series with child containers to another grouping succeeds
         let to_collection = update_container(
@@ -335,9 +357,13 @@ mod tests {
                 order: None,
             },
         );
-        assert!(novel_to_screenplay.unwrap_err().contains(
-            "Cannot change to Screenplay because this container holds stories other than scenes"
-        ));
+        assert_eq!(
+            novel_to_screenplay.unwrap_err(),
+            CommandError::Refusal(
+                "Cannot change to Screenplay because this container holds stories other than scenes. A Screenplay holds only scenes."
+                    .to_string()
+            )
+        );
 
         let novel_to_series = update_container(
             &db,
@@ -464,7 +490,10 @@ mod tests {
         );
         assert_eq!(
             changed.unwrap_err(),
-            "Cannot change to Screenplay because this container holds child containers. A Screenplay holds only scenes."
+            CommandError::Refusal(
+                "Cannot change to Screenplay because this container holds child containers. A Screenplay holds only scenes."
+                    .to_string()
+            )
         );
     }
 }

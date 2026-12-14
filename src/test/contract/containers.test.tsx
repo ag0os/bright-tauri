@@ -826,15 +826,17 @@ describe('Containers Contract', () => {
     ]);
   });
 
-  it('CONTAINER-KINDS-002 plain string refusals from the backend reach the author on every refusable screen', async () => {
+  it('CONTAINER-KINDS-002 authored refusals reach every refusable screen word for word', async () => {
     const user = userEvent.setup();
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     try {
-      // 1. CreateContainerModal surfaces string refusal
+      // 1. CreateContainerModal surfaces tagged refusal word for word
       const containerRefusal = 'A Novel holds only chapters, not child containers.';
       useContainerKindsStore.setState({ kinds: definedKinds, isLoading: false, error: null });
-      mockTauriInvoke('create_container', () => Promise.reject(containerRefusal));
+      mockTauriInvoke('create_container', () =>
+        Promise.reject({ kind: 'refusal', message: containerRefusal }),
+      );
 
       const createContainerView = renderWithProviders(
         <CreateContainerModal
@@ -847,7 +849,7 @@ describe('Containers Contract', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent(containerRefusal);
       createContainerView.unmount();
 
-      // 2. ContainerSettings surfaces string refusal in toast
+      // 2. ContainerSettings surfaces tagged refusal in toast word for word
       const kindChangeRefusal =
         'Cannot change to Novel because this container holds child containers. A Novel holds only chapters.';
       useToastStore.setState({ toasts: [] });
@@ -855,7 +857,9 @@ describe('Containers Contract', () => {
         currentRoute: { screen: 'container-settings', containerId: savedContainer.id },
       });
       mockTauriInvoke('get_container', savedContainer);
-      mockTauriInvoke('update_container', () => Promise.reject(kindChangeRefusal));
+      mockTauriInvoke('update_container', () =>
+        Promise.reject({ kind: 'refusal', message: kindChangeRefusal }),
+      );
 
       const containerSettingsView = renderWithProviders(<ContainerSettings />);
       const kindField = await screen.findByRole('combobox', { name: /container type/i });
@@ -868,9 +872,11 @@ describe('Containers Contract', () => {
       );
       containerSettingsView.unmount();
 
-      // 3. CreateStoryModal surfaces string refusal
+      // 3. CreateStoryModal surfaces tagged refusal word for word
       const createStoryRefusal = 'A Novel holds only chapters.';
-      mockTauriInvoke('create_story', () => Promise.reject(createStoryRefusal));
+      mockTauriInvoke('create_story', () =>
+        Promise.reject({ kind: 'refusal', message: createStoryRefusal }),
+      );
 
       const createStoryView = renderWithProviders(
         <CreateStoryModal universeId={universe.id} containers={[]} onClose={vi.fn()} />,
@@ -880,7 +886,7 @@ describe('Containers Contract', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent(createStoryRefusal);
       createStoryView.unmount();
 
-      // 4. StorySettings surfaces string refusal in toast
+      // 4. StorySettings surfaces tagged refusal in toast word for word
       const updateStoryRefusal = 'A story inside a Novel must be a chapter.';
       useToastStore.setState({ toasts: [] });
       useNavigationStore.setState({
@@ -895,7 +901,9 @@ describe('Containers Contract', () => {
         }),
       );
       mockTauriInvoke('get_container', savedContainer);
-      mockTauriInvoke('update_story', () => Promise.reject(updateStoryRefusal));
+      mockTauriInvoke('update_story', () =>
+        Promise.reject({ kind: 'refusal', message: updateStoryRefusal }),
+      );
 
       const storySettingsView = renderWithProviders(<StorySettings />);
       await screen.findByRole('combobox', { name: /story type/i });
@@ -906,9 +914,19 @@ describe('Containers Contract', () => {
         ).toBe(true),
       );
       storySettingsView.unmount();
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
 
-      // 5. ContainerView reorder surfaces string refusal in alert
-      const reorderRefusal = 'Child does not belong to container';
+  it('CONTAINER-KINDS-002 technical failures show the action general sentence instead of raw backend text', async () => {
+    const user = userEvent.setup();
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      useContainerKindsStore.setState({ kinds: definedKinds, isLoading: false, error: null });
+
+      // 1. Missing row on reorder shows the general sentence (not raw rusqlite text)
       const book1 = createMockContainer({ id: 'b-1', title: 'Book One', containerType: 'novel' });
       const book2 = createMockContainer({ id: 'b-2', title: 'Book Two', containerType: 'novel' });
       useNavigationStore.setState({
@@ -917,13 +935,174 @@ describe('Containers Contract', () => {
       mockTauriInvoke('list_universes', [universe]);
       mockTauriInvoke('get_container', savedContainer);
       mockTauriInvoke('list_container_children', { containers: [book1, book2], stories: [] });
-      mockTauriInvoke('reorder_container_children', () => Promise.reject(reorderRefusal));
+      mockTauriInvoke('reorder_container_children', () => Promise.reject('Query returned no rows'));
 
       const containerView = renderWithProviders(<ContainerView containerId={savedContainer.id} />);
       await screen.findByText('Book One');
       await user.click(screen.getByRole('button', { name: 'Move Book One down' }));
-      expect(await screen.findByRole('alert')).toHaveTextContent(reorderRefusal);
+      expect(await screen.findByRole('alert')).toHaveTextContent('Failed to reorder children');
+      expect(screen.getByRole('alert')).not.toHaveTextContent('Query returned no rows');
       containerView.unmount();
+
+      // 2. Missing row on load (container and story) shows the general sentence
+      useToastStore.setState({ toasts: [] });
+      useNavigationStore.setState({
+        currentRoute: { screen: 'container-settings', containerId: 'missing-container' },
+      });
+      mockTauriInvoke('get_container', () => Promise.reject('Query returned no rows'));
+      const missingContainerLoadView = renderWithProviders(<ContainerSettings />);
+      await waitFor(() =>
+        expect(
+          useToastStore
+            .getState()
+            .toasts.some((toast) => toast.message === 'Failed to load container'),
+        ).toBe(true),
+      );
+      expect(
+        useToastStore
+          .getState()
+          .toasts.some((toast) => toast.message.includes('Query returned no rows')),
+      ).toBe(false);
+      missingContainerLoadView.unmount();
+
+      useToastStore.setState({ toasts: [] });
+      useNavigationStore.setState({
+        currentRoute: { screen: 'story-settings', storyId: 'missing-story' },
+      });
+      mockTauriInvoke('get_story', () => Promise.reject('Query returned no rows'));
+      const missingStoryLoadView = renderWithProviders(<StorySettings />);
+      await waitFor(() =>
+        expect(
+          useToastStore.getState().toasts.some((toast) => toast.message === 'Failed to load story'),
+        ).toBe(true),
+      );
+      expect(
+        useToastStore
+          .getState()
+          .toasts.some((toast) => toast.message.includes('Query returned no rows')),
+      ).toBe(false);
+      missingStoryLoadView.unmount();
+
+      // 3. Missing row on save (container and story) shows the general sentence
+      useToastStore.setState({ toasts: [] });
+      useNavigationStore.setState({
+        currentRoute: { screen: 'container-settings', containerId: savedContainer.id },
+      });
+      mockTauriInvoke('get_container', savedContainer);
+      mockTauriInvoke('update_container', () =>
+        Promise.reject({ kind: 'internal', message: 'Query returned no rows' }),
+      );
+      const missingContainerSaveView = renderWithProviders(<ContainerSettings />);
+      await screen.findByRole('combobox', { name: /container type/i });
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(
+          useToastStore
+            .getState()
+            .toasts.some((toast) => toast.message === 'Failed to update container settings'),
+        ).toBe(true),
+      );
+      missingContainerSaveView.unmount();
+
+      useToastStore.setState({ toasts: [] });
+      useNavigationStore.setState({
+        currentRoute: { screen: 'story-settings', storyId: 'story-1' },
+      });
+      mockTauriInvoke(
+        'get_story',
+        createMockStoryDetail({
+          id: 'story-1',
+          storyType: 'chapter',
+          containerId: 'series-1',
+        }),
+      );
+      mockTauriInvoke('get_container', savedContainer);
+      mockTauriInvoke('update_story', () =>
+        Promise.reject({ kind: 'internal', message: 'Query returned no rows' }),
+      );
+      const missingStorySaveView = renderWithProviders(<StorySettings />);
+      await screen.findByRole('combobox', { name: /story type/i });
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(
+          useToastStore
+            .getState()
+            .toasts.some((toast) => toast.message === 'Failed to update story settings'),
+        ).toBe(true),
+      );
+      missingStorySaveView.unmount();
+
+      // 4. Foreign key failure on create (container and story) shows the general sentence
+      mockTauriInvoke('create_container', () =>
+        Promise.reject({ kind: 'internal', message: 'FOREIGN KEY constraint failed' }),
+      );
+      const fkContainerView = renderWithProviders(<CreateContainerModal onClose={vi.fn()} />);
+      await user.type(screen.getByLabelText(/title/i), 'Orphan Novel');
+      await user.click(screen.getByRole('button', { name: 'Create container' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Failed to create container');
+      fkContainerView.unmount();
+
+      mockTauriInvoke('create_story', () =>
+        Promise.reject({ kind: 'internal', message: 'FOREIGN KEY constraint failed' }),
+      );
+      const fkStoryView = renderWithProviders(
+        <CreateStoryModal universeId={universe.id} containers={[]} onClose={vi.fn()} />,
+      );
+      await user.type(screen.getByLabelText(/title/i), 'Orphan Story');
+      await user.click(screen.getByRole('button', { name: 'Create story' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Failed to create story');
+      fkStoryView.unmount();
+
+      // 5. Tauri argument deserialization error (u32 overflow) shows the general sentence
+      mockTauriInvoke('create_story', () =>
+        Promise.reject(
+          'invalid args `input` for command `create_story`: invalid value: integer `5000000000`, expected u32',
+        ),
+      );
+      const argCreateStoryView = renderWithProviders(
+        <CreateStoryModal universeId={universe.id} containers={[]} onClose={vi.fn()} />,
+      );
+      await user.type(screen.getByLabelText(/title/i), 'Too Many Words');
+      await user.type(screen.getByLabelText(/target word count/i), '5000000000');
+      await user.click(screen.getByRole('button', { name: 'Create story' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Failed to create story');
+      expect(screen.getByRole('alert')).not.toHaveTextContent('invalid args');
+      argCreateStoryView.unmount();
+
+      useToastStore.setState({ toasts: [] });
+      useNavigationStore.setState({
+        currentRoute: { screen: 'story-settings', storyId: 'story-1' },
+      });
+      mockTauriInvoke(
+        'get_story',
+        createMockStoryDetail({
+          id: 'story-1',
+          storyType: 'chapter',
+          containerId: 'series-1',
+        }),
+      );
+      mockTauriInvoke('get_container', savedContainer);
+      mockTauriInvoke('update_story', () =>
+        Promise.reject(
+          'invalid args `input` for command `update_story`: invalid value: integer `5000000000`, expected u32',
+        ),
+      );
+      const argUpdateStoryView = renderWithProviders(<StorySettings />);
+      const targetWordsInput = await screen.findByLabelText(/target word count/i);
+      await user.clear(targetWordsInput);
+      await user.type(targetWordsInput, '5000000000');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(
+          useToastStore
+            .getState()
+            .toasts.some((toast) => toast.message === 'Failed to update story settings'),
+        ).toBe(true),
+      );
+      expect(
+        useToastStore.getState().toasts.some((toast) => toast.message.includes('invalid args')),
+      ).toBe(false);
+      argUpdateStoryView.unmount();
     } finally {
       consoleSpy.mockRestore();
     }

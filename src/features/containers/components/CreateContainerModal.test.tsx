@@ -165,11 +165,11 @@ describe('CreateContainerModal', () => {
   });
 
   it('shows an error banner and disables submit if loading kinds fails', async () => {
-    mockTauriInvoke('list_container_kinds', () => Promise.reject(new Error('Backend unreachable')));
+    mockTauriInvoke('list_container_kinds', () => Promise.reject('Backend unreachable'));
 
     renderWithProviders(<CreateContainerModal onClose={vi.fn()} />);
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Backend unreachable');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load container kinds');
     const field = screen.getByRole('combobox', { name: /container type/i });
     expect(field).toBeDisabled();
     expect(field).toHaveValue('');
@@ -179,7 +179,7 @@ describe('CreateContainerModal', () => {
     // Even if form submission is fired directly while kinds are unavailable, it guards and shows an error.
     fireEvent.change(screen.getByLabelText(/title/i), { target: { value: 'Draft' } });
     fireEvent.submit(screen.getByLabelText(/title/i).closest('form') as HTMLFormElement);
-    expect(screen.getByRole('alert')).toHaveTextContent('Backend unreachable');
+    expect(screen.getByRole('alert')).toHaveTextContent('Failed to load container kinds');
 
     // Without a kindsError message, falls back to the default unavailable message.
     await act(async () => {
@@ -312,20 +312,25 @@ describe('CreateContainerModal', () => {
     await user.click(screen.getByRole('button', { name: 'Create container' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('No universe selected');
 
-    // Backend rejection shows Error and plain string reasons, and falls back for blank/non-string rejections.
+    // Backend rejection shows tagged refusals verbatim and falls back for internal or null errors.
     useUniverseStore.setState({ currentUniverse: universe });
-    mockTauriInvoke('create_container', () => Promise.reject(new Error('Parent is a work')));
-    await user.click(screen.getByRole('button', { name: 'Create container' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Parent is a work');
-    expect(screen.getByRole('button', { name: 'Create container' })).not.toBeDisabled();
-
     mockTauriInvoke('create_container', () =>
-      Promise.reject('A Novel holds only chapters, not child containers.'),
+      Promise.reject({
+        kind: 'refusal',
+        message: 'A Novel holds only chapters, not child containers.',
+      }),
     );
     await user.click(screen.getByRole('button', { name: 'Create container' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'A Novel holds only chapters, not child containers.',
     );
+    expect(screen.getByRole('button', { name: 'Create container' })).not.toBeDisabled();
+
+    mockTauriInvoke('create_container', () =>
+      Promise.reject({ kind: 'internal', message: 'FOREIGN KEY constraint failed' }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Create container' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to create container');
 
     mockTauriInvoke('create_container', () => Promise.reject(null));
     await user.click(screen.getByRole('button', { name: 'Create container' }));

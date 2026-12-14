@@ -1,9 +1,10 @@
 //! Contract tests for containers (docs/contracts/containers.md).
 
+use bright_tauri_lib::commands;
 use bright_tauri_lib::db::Database;
 use bright_tauri_lib::models::{
-    ContainerKindCategory, CreateContainerInput, CreateStoryInput, StoryType, UpdateContainerInput,
-    UpdateStoryInput,
+    CommandError, ContainerKindCategory, CreateContainerInput, CreateStoryInput, StoryType,
+    UpdateContainerInput, UpdateStoryInput,
 };
 use bright_tauri_lib::repositories::{ContainerRepository, StoryRepository};
 use bright_tauri_lib::services::{container_service, story_service};
@@ -214,7 +215,10 @@ fn container_kinds_002_work_accepts_only_its_part_and_refuses_anything_else() {
         make_story_input("Scene 1", Some(StoryType::Scene), Some(novel.id.clone())),
     )
     .unwrap_err();
-    assert_eq!(wrong_story_in_novel, "A Novel holds only chapters.");
+    assert_eq!(
+        wrong_story_in_novel,
+        CommandError::Refusal("A Novel holds only chapters.".to_string())
+    );
 
     let child_container_in_novel = container_service::create_container(
         &db,
@@ -230,7 +234,7 @@ fn container_kinds_002_work_accepts_only_its_part_and_refuses_anything_else() {
     .unwrap_err();
     assert_eq!(
         child_container_in_novel,
-        "A Novel holds only chapters, not child containers."
+        CommandError::Refusal("A Novel holds only chapters, not child containers.".to_string())
     );
 
     // Changing a story inside a work to another type is refused with a plain author-readable reason
@@ -254,7 +258,10 @@ fn container_kinds_002_work_accepts_only_its_part_and_refuses_anything_else() {
         },
     )
     .unwrap_err();
-    assert_eq!(wrong_update, "A story inside a Novel must be a chapter.");
+    assert_eq!(
+        wrong_update,
+        CommandError::Refusal("A story inside a Novel must be a chapter.".to_string())
+    );
 
     // Screenplay accepts scene (including when story_type is omitted) and refuses chapters and containers
     let scene = story_service::create_story(
@@ -273,7 +280,10 @@ fn container_kinds_002_work_accepts_only_its_part_and_refuses_anything_else() {
         ),
     )
     .unwrap_err();
-    assert_eq!(chapter_in_screenplay, "A Screenplay holds only scenes.");
+    assert_eq!(
+        chapter_in_screenplay,
+        CommandError::Refusal("A Screenplay holds only scenes.".to_string())
+    );
 
     let container_in_screenplay = container_service::create_container(
         &db,
@@ -289,7 +299,7 @@ fn container_kinds_002_work_accepts_only_its_part_and_refuses_anything_else() {
     .unwrap_err();
     assert_eq!(
         container_in_screenplay,
-        "A Screenplay holds only scenes, not child containers."
+        CommandError::Refusal("A Screenplay holds only scenes, not child containers.".to_string())
     );
 
     // Changing a work with chapters to screenplay is refused
@@ -306,7 +316,10 @@ fn container_kinds_002_work_accepts_only_its_part_and_refuses_anything_else() {
     .unwrap_err();
     assert_eq!(
         kind_mismatch,
-        "Cannot change to Screenplay because this container holds stories other than scenes. A Screenplay holds only scenes."
+        CommandError::Refusal(
+            "Cannot change to Screenplay because this container holds stories other than scenes. A Screenplay holds only scenes."
+                .to_string()
+        )
     );
 
     // Changing a grouping holding child containers to a work is refused
@@ -348,7 +361,10 @@ fn container_kinds_002_work_accepts_only_its_part_and_refuses_anything_else() {
     .unwrap_err();
     assert_eq!(
         kind_change_with_child_containers,
-        "Cannot change to Novel because this container holds child containers. A Novel holds only chapters."
+        CommandError::Refusal(
+            "Cannot change to Novel because this container holds child containers. A Novel holds only chapters."
+                .to_string()
+        )
     );
 }
 
@@ -399,7 +415,10 @@ fn container_kinds_002_legacy_rows_violating_work_rule_save_when_kind_and_type_a
     .unwrap_err();
     assert_eq!(
         changed_kind_err,
-        "Cannot change to Screenplay because this container holds child containers. A Screenplay holds only scenes."
+        CommandError::Refusal(
+            "Cannot change to Screenplay because this container holds child containers. A Screenplay holds only scenes."
+                .to_string()
+        )
     );
 
     // Seed an older novel holding a poem story
@@ -475,7 +494,10 @@ fn container_kinds_002_legacy_rows_violating_work_rule_save_when_kind_and_type_a
         },
     )
     .unwrap_err();
-    assert_eq!(wrong_change, "A story inside a Novel must be a chapter.");
+    assert_eq!(
+        wrong_change,
+        CommandError::Refusal("A story inside a Novel must be a chapter.".to_string())
+    );
 
     // Correcting the poem to the work's part type succeeds
     let corrected = story_service::update_story(
@@ -620,7 +642,9 @@ fn container_kinds_003_grouping_enforces_nesting_depth_limit() {
     .unwrap_err();
     assert_eq!(
         too_deep,
-        "Maximum container nesting depth of 10 levels exceeded. Current depth: 10"
+        CommandError::Refusal(
+            "Maximum container nesting depth of 10 levels exceeded. Current depth: 10".to_string()
+        )
     );
 }
 
@@ -921,4 +945,307 @@ fn container_view_001_002_children_created_inside_a_container_always_take_the_pa
     assert!(universe_1_stories.iter().any(|s| s.id == chapter.id));
     assert!(universe_1_stories.iter().any(|s| s.id == episode.id));
     assert!(universe_2_stories.is_empty());
+}
+
+fn invoke_ipc(
+    webview: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+    cmd: &str,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, serde_json::Value> {
+    let request = tauri::webview::InvokeRequest {
+        cmd: cmd.to_string(),
+        callback: tauri::ipc::CallbackFn(0),
+        error: tauri::ipc::CallbackFn(1),
+        url: "http://tauri.localhost".parse().unwrap(),
+        body: tauri::ipc::InvokeBody::Json(payload),
+        headers: Default::default(),
+        invoke_key: tauri::test::INVOKE_KEY.to_string(),
+    };
+    let response = tauri::test::get_ipc_response(webview, request);
+    match response {
+        Ok(body) => Ok(body.deserialize().unwrap()),
+        Err(value) => Err(value),
+    }
+}
+
+#[test]
+fn container_kinds_002_commands_tag_refusals_and_separate_technical_failures() {
+    use serde_json::json;
+
+    let (db, _temp_dir) = setup_test_db();
+    let app = tauri::test::mock_builder()
+        .manage(db)
+        .invoke_handler(tauri::generate_handler![
+            commands::create_container,
+            commands::get_container,
+            commands::update_container,
+            commands::reorder_container_children,
+            commands::create_story,
+            commands::get_story,
+            commands::update_story,
+        ])
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let webview = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+        .build()
+        .unwrap();
+
+    // Seed a novel and a chapter via the real Tauri commands
+    let novel = invoke_ipc(
+        &webview,
+        "create_container",
+        json!({
+            "input": {
+                "universeId": "universe-1",
+                "containerType": "novel",
+                "title": "The Sea Wall"
+            }
+        }),
+    )
+    .unwrap();
+    let novel_id = novel["id"].as_str().unwrap().to_string();
+
+    let chapter = invoke_ipc(
+        &webview,
+        "create_story",
+        json!({
+            "input": {
+                "universeId": "universe-1",
+                "title": "Chapter 1",
+                "description": "",
+                "storyType": "chapter",
+                "containerId": novel_id
+            }
+        }),
+    )
+    .unwrap();
+    let chapter_id = chapter["id"].as_str().unwrap().to_string();
+
+    // Authored refusals through the four refusable commands serialize as tagged refusal objects
+    let update_story_refusal = invoke_ipc(
+        &webview,
+        "update_story",
+        json!({
+            "id": chapter_id,
+            "input": {
+                "storyType": "scene"
+            }
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        update_story_refusal,
+        json!({
+            "kind": "refusal",
+            "message": "A story inside a Novel must be a chapter."
+        })
+    );
+
+    let create_story_refusal = invoke_ipc(
+        &webview,
+        "create_story",
+        json!({
+            "input": {
+                "universeId": "universe-1",
+                "title": "Wrong Part",
+                "description": "",
+                "storyType": "scene",
+                "containerId": novel_id
+            }
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        create_story_refusal,
+        json!({
+            "kind": "refusal",
+            "message": "A Novel holds only chapters."
+        })
+    );
+
+    let create_container_refusal = invoke_ipc(
+        &webview,
+        "create_container",
+        json!({
+            "input": {
+                "universeId": "universe-1",
+                "parentContainerId": novel_id,
+                "containerType": "novel",
+                "title": "Nested Novel"
+            }
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        create_container_refusal,
+        json!({
+            "kind": "refusal",
+            "message": "A Novel holds only chapters, not child containers."
+        })
+    );
+
+    let update_container_refusal = invoke_ipc(
+        &webview,
+        "update_container",
+        json!({
+            "id": novel_id,
+            "input": {
+                "containerType": "screenplay"
+            }
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        update_container_refusal,
+        json!({
+            "kind": "refusal",
+            "message": "Cannot change to Screenplay because this container holds stories other than scenes. A Screenplay holds only scenes."
+        })
+    );
+
+    // Technical failures: missing row on load, save, and reorder
+    let missing_container_load = invoke_ipc(
+        &webview,
+        "get_container",
+        json!({ "id": "missing-container" }),
+    )
+    .unwrap_err();
+    assert_eq!(missing_container_load, json!("Query returned no rows"));
+
+    let missing_story_load =
+        invoke_ipc(&webview, "get_story", json!({ "id": "missing-story" })).unwrap_err();
+    assert_eq!(missing_story_load, json!("Query returned no rows"));
+
+    let missing_container_save = invoke_ipc(
+        &webview,
+        "update_container",
+        json!({
+            "id": "missing-container",
+            "input": { "title": "Renamed" }
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        missing_container_save,
+        json!({
+            "kind": "internal",
+            "message": "Query returned no rows"
+        })
+    );
+
+    let missing_story_save = invoke_ipc(
+        &webview,
+        "update_story",
+        json!({
+            "id": "missing-story",
+            "input": { "title": "Renamed" }
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        missing_story_save,
+        json!({
+            "kind": "internal",
+            "message": "Query returned no rows"
+        })
+    );
+
+    let missing_reorder_child = invoke_ipc(
+        &webview,
+        "reorder_container_children",
+        json!({
+            "parentId": novel_id,
+            "childIds": ["missing-child"]
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(missing_reorder_child, json!("Query returned no rows"));
+
+    // Technical failures: foreign key constraint failure on nonexistent universe
+    let fk_container = invoke_ipc(
+        &webview,
+        "create_container",
+        json!({
+            "input": {
+                "universeId": "missing-universe",
+                "containerType": "novel",
+                "title": "Orphan Novel"
+            }
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        fk_container,
+        json!({
+            "kind": "internal",
+            "message": "FOREIGN KEY constraint failed"
+        })
+    );
+
+    let fk_story = invoke_ipc(
+        &webview,
+        "create_story",
+        json!({
+            "input": {
+                "universeId": "missing-universe",
+                "title": "Orphan Story",
+                "description": "",
+                "storyType": "short-story"
+            }
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        fk_story,
+        json!({
+            "kind": "internal",
+            "message": "FOREIGN KEY constraint failed"
+        })
+    );
+
+    // Technical failures: Tauri argument deserialization error (u32 overflow)
+    let create_arg_err = invoke_ipc(
+        &webview,
+        "create_story",
+        json!({
+            "input": {
+                "universeId": "universe-1",
+                "title": "Long Story",
+                "description": "",
+                "storyType": "short-story",
+                "targetWordCount": 5000000000_u64
+            }
+        }),
+    )
+    .unwrap_err();
+    let create_arg_msg = create_arg_err
+        .as_str()
+        .expect("Tauri argument error should serialize as a plain string");
+    assert!(
+        create_arg_msg.contains("invalid args `input` for command `create_story`")
+            && create_arg_msg.contains("5000000000")
+            && create_arg_msg.contains("expected u32"),
+        "unexpected create_story argument error: {create_arg_msg}"
+    );
+
+    let update_arg_err = invoke_ipc(
+        &webview,
+        "update_story",
+        json!({
+            "id": chapter_id,
+            "input": {
+                "targetWordCount": 5000000000_u64
+            }
+        }),
+    )
+    .unwrap_err();
+    let update_arg_msg = update_arg_err
+        .as_str()
+        .expect("Tauri argument error should serialize as a plain string");
+    assert!(
+        update_arg_msg.contains("invalid args `input` for command `update_story`")
+            && update_arg_msg.contains("5000000000")
+            && update_arg_msg.contains("expected u32"),
+        "unexpected update_story argument error: {update_arg_msg}"
+    );
 }

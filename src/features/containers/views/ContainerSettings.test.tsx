@@ -141,11 +141,11 @@ describe('ContainerSettings', () => {
   });
 
   it('shows the error banner and disables container type selection when loading kinds fails', async () => {
-    mockTauriInvoke('list_container_kinds', () => Promise.reject(new Error('Kinds failed')));
+    mockTauriInvoke('list_container_kinds', () => Promise.reject('Kinds failed'));
 
     renderWithProviders(<ContainerSettings />);
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Kinds failed');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load container kinds');
     const field = screen.getByRole('combobox', { name: /container type/i });
     expect(field).toBeDisabled();
     const options = within(field)
@@ -154,21 +154,21 @@ describe('ContainerSettings', () => {
     expect(options).toEqual([['series', 'Series']]);
   });
 
-  it('surfaces plain string errors and fallbacks when loading or saving fails', async () => {
+  it('surfaces authored refusals and general fallbacks when loading or saving fails', async () => {
     const user = userEvent.setup();
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     useToastStore.setState({ toasts: [] });
     mockTauriInvoke('list_container_kinds', definedKinds);
 
     try {
-      // Load failure with plain string and fallback
-      mockTauriInvoke('get_container', () => Promise.reject('Container missing in DB'));
+      // Load failure with raw backend string and null both show the general sentence
+      mockTauriInvoke('get_container', () => Promise.reject('Query returned no rows'));
       const loadErr = renderWithProviders(<ContainerSettings />);
       expect(await screen.findByText('Container not found')).toBeInTheDocument();
       expect(
         useToastStore
           .getState()
-          .toasts.some((toast) => toast.message === 'Container missing in DB'),
+          .toasts.some((toast) => toast.message === 'Failed to load container'),
       ).toBe(true);
       loadErr.unmount();
 
@@ -183,13 +183,15 @@ describe('ContainerSettings', () => {
       ).toBe(true);
       loadFallback.unmount();
 
-      // Update failure with plain string and fallback
+      // Update failure shows tagged refusal verbatim and general sentence for internal or null errors
       useToastStore.setState({ toasts: [] });
       mockTauriInvoke('get_container', container);
       mockTauriInvoke('update_container', () =>
-        Promise.reject(
-          'Cannot change to Novel because this container holds child containers. A Novel holds only chapters.',
-        ),
+        Promise.reject({
+          kind: 'refusal',
+          message:
+            'Cannot change to Novel because this container holds child containers. A Novel holds only chapters.',
+        }),
       );
       renderWithProviders(<ContainerSettings />);
       await screen.findByRole('combobox', { name: /container type/i });
@@ -203,6 +205,19 @@ describe('ContainerSettings', () => {
                 toast.message ===
                 'Cannot change to Novel because this container holds child containers. A Novel holds only chapters.',
             ),
+        ).toBe(true),
+      );
+
+      useToastStore.setState({ toasts: [] });
+      mockTauriInvoke('update_container', () =>
+        Promise.reject({ kind: 'internal', message: 'Query returned no rows' }),
+      );
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(
+          useToastStore
+            .getState()
+            .toasts.some((toast) => toast.message === 'Failed to update container settings'),
         ).toBe(true),
       );
 

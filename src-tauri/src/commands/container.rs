@@ -1,6 +1,6 @@
 use crate::db::Database;
 use crate::models::{
-    Container, ContainerChildren, ContainerKind, CreateContainerInput, StorySummary,
+    CommandError, Container, ContainerChildren, ContainerKind, CreateContainerInput, StorySummary,
     UpdateContainerInput,
 };
 use crate::repositories::{ContainerRepository, StoryRepository};
@@ -16,7 +16,7 @@ pub fn list_container_kinds() -> Vec<ContainerKind> {
 pub fn create_container(
     db: State<Database>,
     input: CreateContainerInput,
-) -> Result<Container, String> {
+) -> Result<Container, CommandError> {
     container_service::create_container(&db, input)
 }
 
@@ -55,7 +55,7 @@ pub fn update_container(
     db: State<Database>,
     id: String,
     input: UpdateContainerInput,
-) -> Result<Container, String> {
+) -> Result<Container, CommandError> {
     container_service::update_container(&db, &id, input)
 }
 
@@ -128,7 +128,10 @@ mod tests {
                 order: None,
             },
         );
-        assert_eq!(result.unwrap_err(), "Title cannot be empty");
+        assert_eq!(
+            result.unwrap_err(),
+            CommandError::Refusal("Title cannot be empty".to_string())
+        );
     }
 
     #[test]
@@ -158,7 +161,10 @@ mod tests {
                 order: None,
             },
         );
-        assert_eq!(invalid.unwrap_err(), "Title too long (max 255 characters)");
+        assert_eq!(
+            invalid.unwrap_err(),
+            CommandError::Refusal("Title too long (max 255 characters)".to_string())
+        );
     }
 
     #[test]
