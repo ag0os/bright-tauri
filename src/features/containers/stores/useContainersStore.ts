@@ -7,6 +7,7 @@
 
 import { create } from 'zustand';
 import * as api from '@/features/containers/api/containers';
+import { getContainer, listContainers } from '@/shared/api/containers';
 import { getErrorMessage } from '@/shared/utils/errorMessage';
 import { LRUCache } from '@/shared/utils/LRUCache';
 import type {
@@ -96,7 +97,7 @@ export const useContainersStore = create<ContainersState>((set, get) => ({
   loadContainers: async (universeId) => {
     set({ isLoading: true, error: null });
     try {
-      const containers = await api.listContainers(universeId);
+      const containers = await listContainers(universeId);
       set({ containers, isLoading: false });
     } catch (error) {
       const errorMessage = getErrorMessage(error, 'Failed to load containers');
@@ -129,7 +130,7 @@ export const useContainersStore = create<ContainersState>((set, get) => ({
   getContainer: async (id) => {
     set({ isLoading: true, error: null });
     try {
-      const container = await api.getContainer(id);
+      const container = await getContainer(id);
       set({ isLoading: false });
       return container;
     } catch (error) {

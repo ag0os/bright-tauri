@@ -3,10 +3,10 @@
 /**
  * Container domain model
  *
- * A Container represents an organizational entity within a Universe that can contain
- * either child containers or stories. Examples include novels, series, collections.
- * Containers support nesting: a "series" can contain "novels", and "novels" can contain
- * "chapters" (which are stories, not containers).
+ * A Container represents an organizational entity within a Universe.
+ * Works (such as novels and screenplays) hold only stories of their part type
+ * (chapters or scenes). Groupings (such as series and collections) hold child
+ * containers of any defined kind and stories of any type together.
  *
  * With Database-Only Versioning (DBV), containers no longer have Git repositories.
  * Versioning is handled at the story level through versions and snapshots.

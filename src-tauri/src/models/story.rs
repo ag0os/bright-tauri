@@ -6,8 +6,8 @@ use super::{StorySnapshot, StoryVersion};
 
 /// Story domain model (internal, used by repository layer)
 ///
-/// A Story is a written work within a Universe. It can be a novel, script, screenplay,
-/// or any other type of creative writing. Stories support variations and database-based versioning.
+/// A Story is a written work within a Universe. It can be a chapter, scene, short story,
+/// episode, poem, outline, treatment, or script. Stories support variations and database-based versioning.
 ///
 /// Content is stored in the versioning system:
 /// - Story → Version → Snapshot hierarchy

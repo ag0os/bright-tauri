@@ -703,7 +703,7 @@ mod tests {
     }
 
     #[test]
-    fn test_leaf_protection_blocks_story_in_non_leaf_container() {
+    fn test_grouping_accepts_stories_with_child_containers_and_work_enforces_part() {
         // Rewritten pin (CONTAINER-KINDS-002 / CONTAINER-KINDS-003):
         // Groupings with child containers accept stories of any type; works refuse non-matching types.
         use crate::repositories::container::ContainerRepository;

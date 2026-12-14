@@ -5,4 +5,4 @@ import type { StoryType } from "./StoryType";
 /**
  * Bundled definition of one container kind, shared with the frontend via `list_container_kinds`.
  */
-export type ContainerKind = { id: string, label: string, category: ContainerKindCategory, partStoryType: StoryType | null, partLabel: string | null, partPluralLabel: string | null, preferredStoryType: StoryType | null, preferredContainerKind: string | null, };
+export type ContainerKind = { id: string, label: string, category: ContainerKindCategory, icon: string, partStoryType: StoryType | null, partLabel: string | null, partPluralLabel: string | null, preferredStoryType: StoryType | null, preferredContainerKind: string | null, };

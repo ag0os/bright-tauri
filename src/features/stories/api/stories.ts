@@ -1,12 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { CreateStoryInput, Story, StoryDetail, StorySummary, UpdateStoryInput } from '@/types';
+import type { Story, StoryDetail, StorySummary, UpdateStoryInput } from '@/types';
 
 export function listStoriesByUniverse(universeId: string): Promise<StorySummary[]> {
   return invoke<StorySummary[]>('list_stories_by_universe', { universeId });
-}
-
-export function createStory(input: CreateStoryInput): Promise<StoryDetail> {
-  return invoke<StoryDetail>('create_story', { input });
 }
 
 export function getStory(id: string): Promise<StoryDetail> {

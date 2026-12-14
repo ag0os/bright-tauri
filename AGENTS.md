@@ -10,7 +10,7 @@ Guidance for AI coding agents working in this repository.
 
 **Roadmap to v1**:
 - **M1** — data safety and correctness bugs.
-- **M2** — close the CRUD gaps (universe edit/delete, story status, stories inside containers, element relationships).
+- **M2**: close the CRUD gaps (universe edit/delete, story status, element relationships).
 - **M3** — writing experience (editor sidebars, word targets, focus mode, shortcuts).
 - **M4** — versioning polish, including snapshot preview and diff/compare.
 - **M5** — packaging and export.

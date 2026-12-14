@@ -3,16 +3,16 @@ use serde_with::skip_serializing_none;
 use ts_rs::TS;
 
 /// Maximum allowed nesting depth for containers to prevent performance issues
-/// and enforce reasonable hierarchy limits. A depth of 10 allows for complex
-/// structures like: Universe → Series → Collection → Arc → Volume → Novel → Part → Chapter → Scene → Section
+/// and enforce reasonable hierarchy limits. A depth of 10 allows nested
+/// groupings (such as a series inside a collection) down to a work container.
 pub const MAX_NESTING_DEPTH: u32 = 10;
 
 /// Container domain model
 ///
-/// A Container represents an organizational entity within a Universe that can contain
-/// either child containers or stories. Examples include novels, series, collections.
-/// Containers support nesting: a "series" can contain "novels", and "novels" can contain
-/// "chapters" (which are stories, not containers).
+/// A Container represents an organizational entity within a Universe.
+/// Works (such as novels and screenplays) hold only stories of their part type
+/// (chapters or scenes). Groupings (such as series and collections) hold child
+/// containers of any defined kind and stories of any type together.
 ///
 /// With Database-Only Versioning (DBV), containers no longer have Git repositories.
 /// Versioning is handled at the story level through versions and snapshots.

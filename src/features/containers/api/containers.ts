@@ -6,16 +6,8 @@ import type {
   UpdateContainerInput,
 } from '@/types';
 
-export function listContainers(universeId: string): Promise<Container[]> {
-  return invoke<Container[]>('list_containers', { universeId });
-}
-
 export function createContainer(input: CreateContainerInput): Promise<Container> {
   return invoke<Container>('create_container', { input });
-}
-
-export function getContainer(id: string): Promise<Container> {
-  return invoke<Container>('get_container', { id });
 }
 
 export function listContainerChildren(containerId: string): Promise<ContainerChildren> {

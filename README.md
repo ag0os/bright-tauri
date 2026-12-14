@@ -85,8 +85,8 @@ src-tauri/              # Rust backend
 
 **Key concepts:**
 
-- **Containers** are organizational -- novels, series, collections. They form a hierarchy (containers nest containers or hold stories, never both).
-- **Stories** are content -- chapters, scenes, poems, screenplays. They hold the actual writing.
+- **Containers** are organizational: novels, screenplays, series, and collections. Works (novels, screenplays) hold only stories of their part type (chapters or scenes), while groupings (series, collections) hold child containers of any kind and stories of any type together.
+- **Stories** are content: chapters, scenes, short stories, episodes, poems, outlines, treatments, and scripts. They hold the actual writing.
 - **Elements** are universe entities -- characters, locations, items, etc. They provide context for AI assistance and consistency.
 - **Versions** are named alternate takes on a story. **Snapshots** are automatic save points within a version.
 

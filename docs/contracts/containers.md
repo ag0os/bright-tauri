@@ -88,7 +88,7 @@ Proof: Backend persistence test named `container_view_003_reordering_containers_
 
 ### Tauri commands
 
-- `list_container_kinds() -> ContainerKind[]`: returns the bundled container kinds (`novel`, `screenplay`, `series`, `collection`) with their category, part metadata, and preferred child types.
+- `list_container_kinds() -> ContainerKind[]`: returns the bundled container kinds (`novel`, `screenplay`, `series`, `collection`) with their category, icon, part metadata, and preferred child types.
 - `create_container(input: CreateContainerInput) -> Result<Container, String>`: creates a container of a defined kind; refuses empty or whitespace-only titles, titles over 255 bytes, unknown kinds, child containers inside works, and nesting past depth 10. When `parentContainerId` is set, the child inherits its parent's universe and, when `order` is omitted, appends after existing sibling containers.
 - `get_container(id: string) -> Result<Container, String>`: returns one container by ID.
 - `list_containers(universeId: string) -> Result<Container[], String>`: lists containers in a universe.

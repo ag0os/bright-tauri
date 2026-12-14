@@ -8,14 +8,10 @@
 import { ArrowLeft } from '@phosphor-icons/react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { useContainersStore } from '@/features/containers/stores/useContainersStore';
-import {
-  getContainerKindLabel,
-  useContainerKindsStore,
-} from '@/shared/stores/useContainerKindsStore';
+import { useContainerKindsStore } from '@/shared/stores/useContainerKindsStore';
 import { useNavigationStore } from '@/shared/stores/useNavigationStore';
 import { useToastStore } from '@/shared/stores/useToastStore';
 import { getErrorMessage } from '@/shared/utils/errorMessage';
-import type { Container } from '@/types';
 import '@/design-system/tokens/colors/ink-and-paper.css';
 import '@/design-system/tokens/typography/newsreader-geist.css';
 import '@/design-system/tokens/icons/phosphor.css';
@@ -35,15 +31,14 @@ export function ContainerSettings() {
   const showSuccess = useToastStore((state) => state.success);
   const showError = useToastStore((state) => state.error);
 
-  const [container, setContainer] = useState<Container | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const [formData, setFormData] = useState({
-    title: '',
-    description: '',
-    containerType: 'novel',
-  });
+  const [formData, setFormData] = useState<{
+    title: string;
+    description: string;
+    containerType: string;
+  } | null>(null);
 
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -65,7 +60,6 @@ export function ContainerSettings() {
       setIsLoading(true);
       try {
         const loadedContainer = await getContainer(containerId);
-        setContainer(loadedContainer);
         setFormData({
           title: loadedContainer.title,
           description: loadedContainer.description || '',
@@ -94,6 +88,22 @@ export function ContainerSettings() {
   const handleCancel = () => {
     handleBack();
   };
+
+  if (isLoading || (kindsLoading && kinds.length === 0)) {
+    return (
+      <div className="settings-page">
+        <div className="settings-page__loading">Loading container settings...</div>
+      </div>
+    );
+  }
+
+  if (!formData) {
+    return (
+      <div className="settings-page">
+        <div className="settings-page__error">Container not found</div>
+      </div>
+    );
+  }
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -134,22 +144,6 @@ export function ContainerSettings() {
       setIsSubmitting(false);
     }
   };
-
-  if (isLoading || (kindsLoading && kinds.length === 0)) {
-    return (
-      <div className="settings-page">
-        <div className="settings-page__loading">Loading container settings...</div>
-      </div>
-    );
-  }
-
-  if (!container) {
-    return (
-      <div className="settings-page">
-        <div className="settings-page__error">Container not found</div>
-      </div>
-    );
-  }
 
   const hasKinds = kinds.length > 0;
   const generalError = errors.general || (!hasKinds ? kindsError : null);
@@ -207,7 +201,8 @@ export function ContainerSettings() {
                     ))
                   ) : (
                     <option value={formData.containerType}>
-                      {getContainerKindLabel(kinds, formData.containerType)}
+                      {formData.containerType.charAt(0).toUpperCase() +
+                        formData.containerType.slice(1)}
                     </option>
                   )}
                 </select>

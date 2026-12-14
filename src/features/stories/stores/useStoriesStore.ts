@@ -7,6 +7,7 @@
 
 import { create } from 'zustand';
 import * as api from '@/features/stories/api/stories';
+import { createStory } from '@/shared/api/stories';
 import { getErrorMessage } from '@/shared/utils/errorMessage';
 import type {
   CreateStoryInput,
@@ -118,7 +119,7 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
   createStory: async (input) => {
     set({ isLoading: true, error: null });
     try {
-      const detail = await api.createStory(input);
+      const detail = await createStory(input);
       // Convert StoryDetail to StorySummary for the list
       const summary: StorySummary = {
         id: detail.id,

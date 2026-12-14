@@ -1,31 +1,28 @@
 /**
  * Filter Options Configuration
  *
- * Type-safe filter options derived from actual TypeScript types.
+ * Filter options typed against generated TypeScript domain types.
  * These options are used in dropdown filters across the application.
  *
- * By deriving from the actual types, we ensure:
- * - Invalid options can't be added (compile-time safety)
- * - New valid options are automatically included when types change
+ * Typing array entries against the generated types ensures:
+ * - Invalid literal values fail at compile time when assigned directly
  * - Display labels are defined in one place
+ * - Newly added Rust enum variants still require adding a matching entry here
  *
  * Type Safety Example:
  * ```typescript
- * // This works - value is a valid StoryType
- * const validOption = { value: 'chapter' as StoryType, label: 'Chapter' };
- * STORY_TYPE_OPTIONS.push(validOption); // TypeScript allows this
+ * // Valid: 'chapter' is a StoryType literal
+ * const validOption: { value: StoryType; label: string } = { value: 'chapter', label: 'Chapter' };
  *
- * // This fails at compile time - 'invalid' is not a valid StoryType
- * const invalidOption = { value: 'invalid' as StoryType, label: 'Invalid' };
- * // TypeScript error: Type '"invalid"' is not assignable to type 'StoryType'
+ * // Compile error: 'invalid' is not assignable to type 'StoryType'
+ * // const invalidOption: { value: StoryType; label: string } = { value: 'invalid', label: 'Invalid' };
  * ```
  *
  * How to Update:
- * 1. Types are auto-generated from Rust using ts-rs (see CLAUDE.md)
+ * 1. Types are auto-generated from Rust using ts-rs (see AGENTS.md)
  * 2. Run: cd src-tauri && cargo test --lib
  * 3. Check src/types/StoryType.ts, StoryStatus.ts, ElementType.ts for changes
- * 4. Update the corresponding options array here to match
- * 5. TypeScript will error if you add an invalid value
+ * 4. Add or update the corresponding entries in the options arrays below
  */
 
 import type { ElementType } from '@/types/ElementType';

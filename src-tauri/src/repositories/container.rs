@@ -506,7 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn test_leaf_protection_blocks_child_container() {
+    fn test_work_refuses_child_container_and_grouping_accepts_them() {
         // Rewritten pin (CONTAINER-KINDS-002 / CONTAINER-KINDS-003):
         // Works refuse child containers; groupings with existing stories accept them.
         let (db, _temp_dir) = setup_test_db();
@@ -685,7 +685,7 @@ mod tests {
         let children_after = ContainerRepository::list_children(&db, &parent.id).unwrap();
         assert_eq!(children_after.len(), 0);
 
-        // Parent can now have stories added (since it has no children)
+        // Parent still accepts stories after its child container is deleted
         let story_insert = db.execute(
             "INSERT INTO stories (id, universe_id, container_id, title, last_edited_at, variation_group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             params!["story-2", "universe-1", &parent.id, "New Story", "2024-01-01T00:00:00Z", "vg-2", "2024-01-01T00:00:00Z", "2024-01-01T00:00:00Z"],

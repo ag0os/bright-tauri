@@ -13,9 +13,34 @@ const screenplayKind: ContainerKind = {
   id: 'screenplay',
   label: 'Screenplay',
   category: 'work',
+  icon: 'film-slate',
   partStoryType: 'scene',
   partLabel: 'Scene',
   partPluralLabel: 'Scenes',
+  preferredStoryType: null,
+  preferredContainerKind: null,
+};
+
+const seriesKind: ContainerKind = {
+  id: 'series',
+  label: 'Series',
+  category: 'grouping',
+  icon: 'books',
+  partStoryType: null,
+  partLabel: null,
+  partPluralLabel: null,
+  preferredStoryType: 'episode',
+  preferredContainerKind: 'novel',
+};
+
+const collectionKind: ContainerKind = {
+  id: 'collection',
+  label: 'Collection',
+  category: 'grouping',
+  icon: 'folder-open',
+  partStoryType: null,
+  partLabel: null,
+  partPluralLabel: null,
   preferredStoryType: null,
   preferredContainerKind: null,
 };
@@ -26,7 +51,11 @@ describe('ContainerCard', () => {
   });
 
   it('renders screenplay label and film slate icon distinct from collection and series', () => {
-    useContainerKindsStore.setState({ kinds: [screenplayKind], isLoading: false, error: null });
+    useContainerKindsStore.setState({
+      kinds: [screenplayKind, seriesKind, collectionKind],
+      isLoading: false,
+      error: null,
+    });
 
     const screenplay = createMockContainer({
       id: 'c-screenplay',

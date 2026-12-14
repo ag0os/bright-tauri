@@ -6,6 +6,7 @@
  */
 
 import { Book, Books, FilmSlate, FolderOpen } from '@phosphor-icons/react';
+import { findContainerKind, useContainerKindsStore } from '@/shared/stores/useContainerKindsStore';
 
 interface ContainerKindIconProps {
   kindId: string;
@@ -14,12 +15,15 @@ interface ContainerKindIconProps {
 }
 
 export function ContainerKindIcon({ kindId, className, size }: ContainerKindIconProps) {
-  switch (kindId) {
-    case 'novel':
+  const kinds = useContainerKindsStore((state) => state.kinds);
+  const icon = findContainerKind(kinds, kindId)?.icon;
+
+  switch (icon) {
+    case 'book':
       return <Book className={className} size={size} />;
-    case 'screenplay':
+    case 'film-slate':
       return <FilmSlate className={className} size={size} />;
-    case 'series':
+    case 'books':
       return <Books className={className} size={size} />;
     default:
       return <FolderOpen className={className} size={size} />;

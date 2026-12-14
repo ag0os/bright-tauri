@@ -25,6 +25,7 @@ pub struct ContainerKind {
     pub id: String,
     pub label: String,
     pub category: ContainerKindCategory,
+    pub icon: String,
     pub part_story_type: Option<StoryType>,
     pub part_label: Option<String>,
     pub part_plural_label: Option<String>,
@@ -71,6 +72,7 @@ mod tests {
         let novel = find_container_kind("novel").expect("novel kind must exist");
         assert_eq!(novel.label, "Novel");
         assert_eq!(novel.category, ContainerKindCategory::Work);
+        assert_eq!(novel.icon, "book");
         assert_eq!(novel.part_story_type, Some(StoryType::Chapter));
         assert_eq!(novel.part_label.as_deref(), Some("Chapter"));
         assert_eq!(novel.part_plural_label.as_deref(), Some("Chapters"));
@@ -78,6 +80,7 @@ mod tests {
         let screenplay = find_container_kind("screenplay").expect("screenplay kind must exist");
         assert_eq!(screenplay.label, "Screenplay");
         assert_eq!(screenplay.category, ContainerKindCategory::Work);
+        assert_eq!(screenplay.icon, "film-slate");
         assert_eq!(screenplay.part_story_type, Some(StoryType::Scene));
         assert_eq!(screenplay.part_label.as_deref(), Some("Scene"));
         assert_eq!(screenplay.part_plural_label.as_deref(), Some("Scenes"));
@@ -85,6 +88,7 @@ mod tests {
         let series = find_container_kind("series").expect("series kind must exist");
         assert_eq!(series.label, "Series");
         assert_eq!(series.category, ContainerKindCategory::Grouping);
+        assert_eq!(series.icon, "books");
         assert_eq!(series.part_story_type, None);
         assert_eq!(series.preferred_story_type, Some(StoryType::Episode));
         assert_eq!(series.preferred_container_kind.as_deref(), Some("novel"));
@@ -92,6 +96,7 @@ mod tests {
         let collection = find_container_kind("collection").expect("collection kind must exist");
         assert_eq!(collection.label, "Collection");
         assert_eq!(collection.category, ContainerKindCategory::Grouping);
+        assert_eq!(collection.icon, "folder-open");
         assert_eq!(collection.part_story_type, None);
         assert_eq!(collection.preferred_story_type, None);
         assert_eq!(collection.preferred_container_kind, None);
