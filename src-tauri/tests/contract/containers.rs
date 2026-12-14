@@ -1133,6 +1133,26 @@ fn container_kinds_002_commands_tag_refusals_and_separate_technical_failures() {
         })
     );
 
+    let missing_container_settings_save = invoke_ipc(
+        &webview,
+        "update_container",
+        json!({
+            "id": "missing-container",
+            "input": {
+                "title": "Renamed",
+                "containerType": "novel"
+            }
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        missing_container_settings_save,
+        json!({
+            "kind": "internal",
+            "message": "Query returned no rows"
+        })
+    );
+
     let missing_story_save = invoke_ipc(
         &webview,
         "update_story",
@@ -1248,4 +1268,123 @@ fn container_kinds_002_commands_tag_refusals_and_separate_technical_failures() {
             && update_arg_msg.contains("expected u32"),
         "unexpected update_story argument error: {update_arg_msg}"
     );
+}
+
+#[test]
+fn container_kinds_001_create_container_command_validates_kinds_titles_and_child_order() {
+    use serde_json::json;
+
+    let (db, _temp_dir) = setup_test_db();
+    let app = tauri::test::mock_builder()
+        .manage(db)
+        .invoke_handler(tauri::generate_handler![commands::create_container])
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let webview = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+        .build()
+        .unwrap();
+
+    let unknown_kind = invoke_ipc(
+        &webview,
+        "create_container",
+        json!({
+            "input": {
+                "universeId": "universe-1",
+                "containerType": "saga",
+                "title": "Unknown Kind"
+            }
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        unknown_kind,
+        json!({
+            "kind": "refusal",
+            "message": "Invalid container type: saga. Must be one of: novel, screenplay, series, collection"
+        })
+    );
+
+    let blank_title = invoke_ipc(
+        &webview,
+        "create_container",
+        json!({
+            "input": {
+                "universeId": "universe-1",
+                "containerType": "novel",
+                "title": "  "
+            }
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        blank_title,
+        json!({
+            "kind": "refusal",
+            "message": "Title cannot be empty"
+        })
+    );
+
+    let long_title = invoke_ipc(
+        &webview,
+        "create_container",
+        json!({
+            "input": {
+                "universeId": "universe-1",
+                "containerType": "novel",
+                "title": "a".repeat(256)
+            }
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        long_title,
+        json!({
+            "kind": "refusal",
+            "message": "Title too long (max 255 characters)"
+        })
+    );
+
+    let series = invoke_ipc(
+        &webview,
+        "create_container",
+        json!({
+            "input": {
+                "universeId": "universe-1",
+                "containerType": "series",
+                "title": "Harbor Cycle"
+            }
+        }),
+    )
+    .unwrap();
+    let series_id = series["id"].as_str().unwrap().to_string();
+
+    let first_child = invoke_ipc(
+        &webview,
+        "create_container",
+        json!({
+            "input": {
+                "universeId": "universe-1",
+                "parentContainerId": series_id,
+                "containerType": "novel",
+                "title": "Book One"
+            }
+        }),
+    )
+    .unwrap();
+    let second_child = invoke_ipc(
+        &webview,
+        "create_container",
+        json!({
+            "input": {
+                "universeId": "universe-1",
+                "parentContainerId": series_id,
+                "containerType": "novel",
+                "title": "Book Two"
+            }
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(first_child["order"], json!(0));
+    assert_eq!(second_child["order"], json!(1));
 }

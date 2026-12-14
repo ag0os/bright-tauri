@@ -1,7 +1,7 @@
 use crate::db::Database;
 use crate::models::{CommandError, CreateStoryInput, Story, StoryDetail, UpdateStoryInput};
 use crate::repositories::{StoryRepository, StorySnapshotRepository, StoryVersionRepository};
-use crate::services::format_repo_error;
+use crate::services::tag_repo_error;
 
 /// Create a story with full versioning initialization (story + version + snapshot + pointers).
 /// All operations are wrapped in a transaction for atomicity.
@@ -19,7 +19,7 @@ pub fn create_story(db: &Database, input: CreateStoryInput) -> Result<StoryDetai
             let conn = db.connection();
             let conn = conn.lock().unwrap();
             let _ = conn.execute("ROLLBACK", []);
-            return Err(format_repo_error(e));
+            return Err(tag_repo_error(e));
         }
     };
 
@@ -97,7 +97,7 @@ pub fn update_story(
     id: &str,
     input: UpdateStoryInput,
 ) -> Result<Story, CommandError> {
-    StoryRepository::update(db, id, input).map_err(format_repo_error)
+    StoryRepository::update(db, id, input).map_err(tag_repo_error)
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@ use crate::models::{
     ContainerKind, ContainerKindCategory, CreateContainerInput, UpdateContainerInput,
 };
 use crate::repositories::{ContainerRepository, StoryRepository};
-use crate::services::format_repo_error;
+use crate::services::tag_repo_error;
 
 /// Return all container kind definitions from the single bundled source.
 pub fn list_container_kinds() -> Vec<ContainerKind> {
@@ -92,7 +92,7 @@ pub fn create_container(
         input.description,
         order,
     )
-    .map_err(format_repo_error)
+    .map_err(tag_repo_error)
 }
 
 /// Validate inputs and update a container.
@@ -103,7 +103,7 @@ pub fn update_container(
 ) -> Result<Container, CommandError> {
     if let Some(ref container_type) = input.container_type {
         let target_kind = validate_container_kind(container_type)?;
-        let existing = ContainerRepository::find_by_id(db, id).map_err(format_repo_error)?;
+        let existing = ContainerRepository::find_by_id(db, id).map_err(tag_repo_error)?;
         if existing.container_type != *container_type {
             validate_kind_change_for_children(db, id, target_kind)?;
         }
@@ -117,7 +117,7 @@ pub fn update_container(
         input.container_type,
         input.order,
     )
-    .map_err(format_repo_error)
+    .map_err(tag_repo_error)
 }
 
 #[cfg(test)]
