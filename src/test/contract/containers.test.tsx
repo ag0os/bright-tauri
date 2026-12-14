@@ -7,6 +7,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '@/App';
+import { ContainerCard } from '@/features/containers/components/ContainerCard';
 import { CreateContainerModal } from '@/features/containers/components/CreateContainerModal';
 import { useContainersStore } from '@/features/containers/stores/useContainersStore';
 import { ContainerSettings } from '@/features/containers/views/ContainerSettings';
@@ -280,6 +281,74 @@ describe('Containers Contract', () => {
     );
   });
 
+  it('CONTAINER-KINDS-001 ContainerCard and ContainerView display kind labels from the definition rather than capitalizing ids', async () => {
+    const customKinds: ContainerKind[] = [
+      {
+        id: 'story-arc',
+        label: 'Story Arc Volume',
+        category: 'grouping',
+        icon: 'books',
+        partStoryType: null,
+        partLabel: null,
+        partPluralLabel: null,
+        preferredStoryType: null,
+        preferredContainerKind: null,
+      },
+      {
+        id: 'short-book',
+        label: 'Novella Edition',
+        category: 'work',
+        icon: 'book',
+        partStoryType: 'chapter',
+        partLabel: 'Chapter',
+        partPluralLabel: 'Chapters',
+        preferredStoryType: null,
+        preferredContainerKind: null,
+      },
+    ];
+    const arc = createMockContainer({
+      id: 'arc-1',
+      universeId: universe.id,
+      containerType: 'story-arc',
+      title: 'Harbor Arc',
+    });
+    const novella = createMockContainer({
+      id: 'novella-1',
+      universeId: universe.id,
+      parentContainerId: arc.id,
+      containerType: 'short-book',
+      title: 'Low Water',
+    });
+
+    // 1. ContainerCard badge reads label from the definition
+    useContainerKindsStore.setState({ kinds: customKinds, isLoading: false, error: null });
+    const cardView = renderWithProviders(
+      <ContainerCard container={arc} onClick={vi.fn()} onDelete={vi.fn()} />,
+    );
+    expect(screen.getByText('Story Arc Volume')).toBeInTheDocument();
+    expect(screen.queryByText('Story-arc')).not.toBeInTheDocument();
+    cardView.unmount();
+
+    // 2. ContainerView header badge and child container row badge read labels from the definition
+    useContainerKindsStore.setState({ kinds: [], isLoading: false, error: null });
+    useNavigationStore.setState({
+      currentRoute: { screen: 'container-view', containerId: arc.id },
+      history: [],
+    });
+    mockCommandHandler({
+      list_universes: () => [universe],
+      list_container_kinds: () => customKinds,
+      get_container: () => arc,
+      list_container_children: () => ({ containers: [novella], stories: [] }),
+    });
+
+    renderWithProviders(<ContainerView containerId={arc.id} />);
+    expect(await screen.findByText('Story Arc Volume')).toBeInTheDocument();
+    expect(screen.getByText('Novella Edition')).toBeInTheDocument();
+    expect(screen.queryByText('Story-arc')).not.toBeInTheDocument();
+    expect(screen.queryByText('Short-book')).not.toBeInTheDocument();
+  });
+
   it('CONTAINER-VIEW-001 inside a novel offers only Add chapter and creates a chapter while staying in the novel', async () => {
     const user = userEvent.setup();
     const novel = createMockContainer({
@@ -332,7 +401,15 @@ describe('Containers Contract', () => {
     expect(within(dialog).queryByRole('combobox', { name: /story type/i })).not.toBeInTheDocument();
     expect(within(dialog).getByLabelText(/description/i)).not.toBeRequired();
 
-    await user.type(within(dialog).getByLabelText(/title/i), 'Chapter One');
+    const titleInput = within(dialog).getByLabelText(/title/i);
+    expect(titleInput).toBeRequired();
+    await user.type(titleInput, '   ');
+    await user.click(within(dialog).getByRole('button', { name: 'Add chapter' }));
+    expect(within(dialog).getByText('Title is required')).toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith('create_story', expect.anything());
+
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Chapter One');
     await user.click(within(dialog).getByRole('button', { name: 'Add chapter' }));
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -1181,5 +1258,131 @@ describe('Containers Contract', () => {
         }),
       }),
     );
+  });
+
+  it('CONTAINER-VIEW-001 / CONTAINER-VIEW-002 ContainerView passes the open container universe to both creation dialogs', async () => {
+    const user = userEvent.setup();
+    const universeB: Universe = {
+      ...universe,
+      id: 'universe-2',
+      name: 'Inland Peaks',
+    };
+    const novel = createMockContainer({
+      id: 'novel-1',
+      universeId: universe.id,
+      containerType: 'novel',
+      title: 'Sea Fog',
+    });
+    const series = createMockContainer({
+      id: 'series-1',
+      universeId: universe.id,
+      containerType: 'series',
+      title: 'The Tides',
+    });
+
+    // Keep currentUniverse on universeB while opening containers that belong to universe ('universe-1')
+    useUniverseStore.setState({ currentUniverse: universeB, universes: [universe, universeB] });
+
+    // 1. Inside a work, Add chapter sends the novel's universeId (not container.id or currentUniverse.id)
+    useNavigationStore.setState({
+      currentRoute: { screen: 'container-view', containerId: novel.id },
+      history: [],
+    });
+    mockCommandHandler({
+      list_universes: () => [universe, universeB],
+      list_container_kinds: () => definedKinds,
+      get_container: () => novel,
+      list_container_children: () => ({ containers: [], stories: [] }),
+      create_story: (args) => {
+        const input = args?.input as CreateStoryInput;
+        return createMockStoryDetail({
+          id: 'ch-1',
+          universeId: input.universeId,
+          containerId: input.containerId,
+          storyType: input.storyType ?? 'chapter',
+          title: input.title,
+        });
+      },
+    });
+
+    const novelView = renderWithProviders(<ContainerView containerId={novel.id} />);
+    const addChapterButtons = await screen.findAllByRole('button', { name: 'Add chapter' });
+    await user.click(addChapterButtons[0]);
+    const chapterDialog = screen.getByRole('dialog', { name: 'Add chapter' });
+    await user.type(within(chapterDialog).getByLabelText(/title/i), 'Chapter One');
+    await user.click(within(chapterDialog).getByRole('button', { name: 'Add chapter' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(invoke).toHaveBeenCalledWith('create_story', {
+      input: expect.objectContaining({
+        universeId: universe.id,
+        containerId: novel.id,
+        storyType: 'chapter',
+        title: 'Chapter One',
+      }),
+    });
+    novelView.unmount();
+
+    // 2. Inside a grouping, Add story and Add container both send the series's universeId
+    vi.mocked(invoke).mockClear();
+    useContainersStore.getState()._childrenCache.clear();
+    useNavigationStore.setState({
+      currentRoute: { screen: 'container-view', containerId: series.id },
+      history: [],
+    });
+    mockCommandHandler({
+      list_universes: () => [universe, universeB],
+      list_container_kinds: () => definedKinds,
+      get_container: () => series,
+      list_container_children: () => ({ containers: [], stories: [] }),
+      create_story: (args) => {
+        const input = args?.input as CreateStoryInput;
+        return createMockStoryDetail({
+          id: 'ep-1',
+          universeId: input.universeId,
+          containerId: input.containerId,
+          storyType: input.storyType ?? 'episode',
+          title: input.title,
+        });
+      },
+      create_container: (args) => {
+        const input = args?.input as CreateContainerInput;
+        return createMockContainer({
+          id: 'book-1',
+          universeId: input.universeId,
+          parentContainerId: input.parentContainerId ?? null,
+          containerType: input.containerType,
+          title: input.title,
+        });
+      },
+    });
+
+    renderWithProviders(<ContainerView containerId={series.id} />);
+    const addStoryButtons = await screen.findAllByRole('button', { name: 'Add story' });
+    await user.click(addStoryButtons[0]);
+    const storyDialog = screen.getByRole('dialog', { name: 'Add story' });
+    await user.type(within(storyDialog).getByLabelText(/title/i), 'Pilot');
+    await user.click(within(storyDialog).getByRole('button', { name: 'Add story' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(invoke).toHaveBeenCalledWith('create_story', {
+      input: expect.objectContaining({
+        universeId: universe.id,
+        containerId: series.id,
+        title: 'Pilot',
+      }),
+    });
+
+    const addContainerButtons = screen.getAllByRole('button', { name: 'Add container' });
+    await user.click(addContainerButtons[0]);
+    const containerDialog = screen.getByRole('dialog', { name: 'Create container' });
+    await user.type(within(containerDialog).getByLabelText(/title/i), 'Book One');
+    await user.click(within(containerDialog).getByRole('button', { name: 'Create container' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(invoke).toHaveBeenCalledWith('create_container', {
+      input: expect.objectContaining({
+        universeId: universe.id,
+        parentContainerId: series.id,
+        title: 'Book One',
+      }),
+    });
   });
 });
