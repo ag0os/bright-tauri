@@ -908,7 +908,10 @@ describe('Containers Contract', () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     try {
-      // 1. CreateContainerModal surfaces tagged refusal word for word
+      // 1. CreateContainerModal surfaces tagged refusal word for word.
+      // No sequence of clicks in one window reaches this refusal (the container screen offers
+      // "Add container" only inside a grouping): this scene stands for a container changed
+      // from a grouping to a novel in storage after the screen loaded.
       const containerRefusal = 'A Novel holds only chapters, not child containers.';
       useContainerKindsStore.setState({ kinds: definedKinds, isLoading: false, error: null });
       mockTauriInvoke('create_container', () =>
@@ -1029,6 +1032,13 @@ describe('Containers Contract', () => {
     }
   });
 
+  // Refusals with no screen proof because no sequence of clicks in one window reaches them:
+  // - "Title cannot be empty" on CreateContainerModal (the dialog stops a blank title first
+  //   with "Title is required");
+  // - an unknown container kind on CreateContainerModal (the dialog offers only defined kinds);
+  // - the Screenplay forms of the work refusals ("A Screenplay holds only scenes, not child
+  //   containers.", "A Screenplay holds only scenes.", and "A story inside a Screenplay must
+  //   be a scene."), which are reachable only the stale-state way, like their Novel forms above.
   it('CONTAINER-KINDS-002 single-window author-reachable refusals reach CreateContainerModal and ContainerSettings word for word', async () => {
     const user = userEvent.setup();
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
