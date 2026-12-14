@@ -923,7 +923,7 @@ describe('Containers Contract', () => {
       );
       await user.type(screen.getByLabelText(/title/i), 'Nested Book');
       await user.click(screen.getByRole('button', { name: 'Create container' }));
-      expect(await screen.findByRole('alert')).toHaveTextContent(containerRefusal);
+      expect((await screen.findByRole('alert')).textContent).toBe(containerRefusal);
       createContainerView.unmount();
 
       // 2. ContainerSettings surfaces tagged refusal in toast word for word
@@ -949,21 +949,44 @@ describe('Containers Contract', () => {
       );
       containerSettingsView.unmount();
 
-      // 3. CreateStoryModal surfaces tagged refusal word for word
+      // 3. CreateStoryModal surfaces tagged refusal word for word.
+      // No sequence of clicks in one window reaches this refusal: this scene stands for
+      // a container changed from a series to a novel in storage after the screen loaded.
       const createStoryRefusal = 'A Novel holds only chapters.';
       mockTauriInvoke('create_story', () =>
         Promise.reject({ kind: 'refusal', message: createStoryRefusal }),
       );
 
       const createStoryView = renderWithProviders(
-        <CreateStoryModal universeId={universe.id} containers={[]} onClose={vi.fn()} />,
+        <CreateStoryModal
+          universeId={universe.id}
+          containers={[savedContainer]}
+          onClose={vi.fn()}
+        />,
       );
+      await user.selectOptions(
+        screen.getByRole('combobox', { name: /container/i }),
+        savedContainer.id,
+      );
+      await user.selectOptions(screen.getByRole('combobox', { name: /story type/i }), 'scene');
       await user.type(screen.getByLabelText(/title/i), 'Scene One');
       await user.click(screen.getByRole('button', { name: 'Create story' }));
-      expect(await screen.findByRole('alert')).toHaveTextContent(createStoryRefusal);
+      expect((await screen.findByRole('alert')).textContent).toBe(createStoryRefusal);
+      expect(invoke).toHaveBeenCalledWith(
+        'create_story',
+        expect.objectContaining({
+          input: expect.objectContaining({
+            containerId: savedContainer.id,
+            storyType: 'scene',
+            title: 'Scene One',
+          }),
+        }),
+      );
       createStoryView.unmount();
 
-      // 4. StorySettings surfaces tagged refusal in toast word for word
+      // 4. StorySettings surfaces tagged refusal in toast word for word.
+      // No sequence of clicks in one window reaches this refusal: this scene stands for
+      // a container changed from a series to a novel in storage after the screen loaded.
       const updateStoryRefusal = 'A story inside a Novel must be a chapter.';
       useToastStore.setState({ toasts: [] });
       useNavigationStore.setState({
@@ -974,7 +997,7 @@ describe('Containers Contract', () => {
         createMockStoryDetail({
           id: 'story-1',
           storyType: 'chapter',
-          containerId: 'series-1',
+          containerId: savedContainer.id,
         }),
       );
       mockTauriInvoke('get_container', savedContainer);
@@ -983,14 +1006,193 @@ describe('Containers Contract', () => {
       );
 
       const storySettingsView = renderWithProviders(<StorySettings />);
-      await screen.findByRole('combobox', { name: /story type/i });
+      const storyTypeField = await screen.findByRole('combobox', { name: /story type/i });
+      await user.selectOptions(storyTypeField, 'scene');
       await user.click(screen.getByRole('button', { name: 'Save' }));
       await waitFor(() =>
         expect(
           useToastStore.getState().toasts.some((toast) => toast.message === updateStoryRefusal),
         ).toBe(true),
       );
+      expect(invoke).toHaveBeenCalledWith(
+        'update_story',
+        expect.objectContaining({
+          id: 'story-1',
+          input: expect.objectContaining({
+            storyType: 'scene',
+          }),
+        }),
+      );
       storySettingsView.unmount();
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+
+  it('CONTAINER-KINDS-002 single-window author-reachable refusals reach CreateContainerModal and ContainerSettings word for word', async () => {
+    const user = userEvent.setup();
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      useContainerKindsStore.setState({ kinds: definedKinds, isLoading: false, error: null });
+
+      // 1. CreateContainerModal: title exceeding 255 characters
+      const longTitle = 'A'.repeat(256);
+      const longTitleRefusal = 'Title too long (max 255 characters)';
+      mockTauriInvoke('create_container', () =>
+        Promise.reject({ kind: 'refusal', message: longTitleRefusal }),
+      );
+      const longTitleView = renderWithProviders(<CreateContainerModal onClose={vi.fn()} />);
+      await user.type(screen.getByLabelText(/title/i), longTitle);
+      await user.click(screen.getByRole('button', { name: 'Create container' }));
+      expect((await screen.findByRole('alert')).textContent).toBe(longTitleRefusal);
+      expect(invoke).toHaveBeenCalledWith(
+        'create_container',
+        expect.objectContaining({
+          input: expect.objectContaining({ title: longTitle }),
+        }),
+      );
+      longTitleView.unmount();
+
+      // 2. CreateContainerModal: maximum container nesting depth exceeded
+      const depthRefusal =
+        'Maximum container nesting depth of 10 levels exceeded. Current depth: 10';
+      mockTauriInvoke('create_container', () =>
+        Promise.reject({ kind: 'refusal', message: depthRefusal }),
+      );
+      const depthView = renderWithProviders(
+        <CreateContainerModal
+          parentContainer={{
+            id: 'series-depth-10',
+            title: 'Level 10 Series',
+            universeId: universe.id,
+          }}
+          onClose={vi.fn()}
+        />,
+      );
+      await user.type(screen.getByLabelText(/title/i), 'Nested Level 11');
+      await user.click(screen.getByRole('button', { name: 'Create container' }));
+      expect((await screen.findByRole('alert')).textContent).toBe(depthRefusal);
+      expect(invoke).toHaveBeenCalledWith(
+        'create_container',
+        expect.objectContaining({
+          input: expect.objectContaining({
+            parentContainerId: 'series-depth-10',
+            title: 'Nested Level 11',
+          }),
+        }),
+      );
+      depthView.unmount();
+
+      // 3. ContainerSettings: legacy container saved without changing its invalid containerType
+      const legacyContainer: Container = {
+        ...savedContainer,
+        id: 'legacy-saga-1',
+        containerType: 'saga',
+        title: 'Old Saga',
+      };
+      const invalidKindRefusal =
+        'Invalid container type: saga. Must be one of: novel, screenplay, series, collection';
+      useToastStore.setState({ toasts: [] });
+      useNavigationStore.setState({
+        currentRoute: { screen: 'container-settings', containerId: legacyContainer.id },
+      });
+      mockTauriInvoke('get_container', legacyContainer);
+      mockTauriInvoke('update_container', () =>
+        Promise.reject({ kind: 'refusal', message: invalidKindRefusal }),
+      );
+      const legacyView = renderWithProviders(<ContainerSettings />);
+      await screen.findByRole('combobox', { name: /container type/i });
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(
+          useToastStore.getState().toasts.some((toast) => toast.message === invalidKindRefusal),
+        ).toBe(true),
+      );
+      expect(invoke).toHaveBeenCalledWith(
+        'update_container',
+        expect.objectContaining({
+          id: legacyContainer.id,
+          input: expect.objectContaining({ containerType: 'saga' }),
+        }),
+      );
+      legacyView.unmount();
+
+      // 4. ContainerSettings: changing a grouping to Screenplay while it holds child containers
+      const screenplayChildContainersRefusal =
+        'Cannot change to Screenplay because this container holds child containers. A Screenplay holds only scenes.';
+      useToastStore.setState({ toasts: [] });
+      useNavigationStore.setState({
+        currentRoute: { screen: 'container-settings', containerId: savedContainer.id },
+      });
+      mockTauriInvoke('get_container', savedContainer);
+      mockTauriInvoke('update_container', () =>
+        Promise.reject({ kind: 'refusal', message: screenplayChildContainersRefusal }),
+      );
+      const screenplayChildrenView = renderWithProviders(<ContainerSettings />);
+      await user.selectOptions(
+        await screen.findByRole('combobox', { name: /container type/i }),
+        'screenplay',
+      );
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(
+          useToastStore
+            .getState()
+            .toasts.some((toast) => toast.message === screenplayChildContainersRefusal),
+        ).toBe(true),
+      );
+      screenplayChildrenView.unmount();
+
+      // 5. ContainerSettings: changing a grouping to Novel while it holds non-chapter stories
+      const novelStoriesRefusal =
+        'Cannot change to Novel because this container holds stories other than chapters. A Novel holds only chapters.';
+      useToastStore.setState({ toasts: [] });
+      useNavigationStore.setState({
+        currentRoute: { screen: 'container-settings', containerId: savedContainer.id },
+      });
+      mockTauriInvoke('get_container', savedContainer);
+      mockTauriInvoke('update_container', () =>
+        Promise.reject({ kind: 'refusal', message: novelStoriesRefusal }),
+      );
+      const novelStoriesView = renderWithProviders(<ContainerSettings />);
+      await user.selectOptions(
+        await screen.findByRole('combobox', { name: /container type/i }),
+        'novel',
+      );
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(
+          useToastStore.getState().toasts.some((toast) => toast.message === novelStoriesRefusal),
+        ).toBe(true),
+      );
+      novelStoriesView.unmount();
+
+      // 6. ContainerSettings: changing a grouping to Screenplay while it holds non-scene stories
+      const screenplayStoriesRefusal =
+        'Cannot change to Screenplay because this container holds stories other than scenes. A Screenplay holds only scenes.';
+      useToastStore.setState({ toasts: [] });
+      useNavigationStore.setState({
+        currentRoute: { screen: 'container-settings', containerId: savedContainer.id },
+      });
+      mockTauriInvoke('get_container', savedContainer);
+      mockTauriInvoke('update_container', () =>
+        Promise.reject({ kind: 'refusal', message: screenplayStoriesRefusal }),
+      );
+      const screenplayStoriesView = renderWithProviders(<ContainerSettings />);
+      await user.selectOptions(
+        await screen.findByRole('combobox', { name: /container type/i }),
+        'screenplay',
+      );
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(
+          useToastStore
+            .getState()
+            .toasts.some((toast) => toast.message === screenplayStoriesRefusal),
+        ).toBe(true),
+      );
+      screenplayStoriesView.unmount();
     } finally {
       consoleSpy.mockRestore();
     }
@@ -1116,7 +1318,7 @@ describe('Containers Contract', () => {
       const fkContainerView = renderWithProviders(<CreateContainerModal onClose={vi.fn()} />);
       await user.type(screen.getByLabelText(/title/i), 'Orphan Novel');
       await user.click(screen.getByRole('button', { name: 'Create container' }));
-      expect(await screen.findByRole('alert')).toHaveTextContent('Failed to create container');
+      expect((await screen.findByRole('alert')).textContent).toBe('Failed to create container');
       fkContainerView.unmount();
 
       mockTauriInvoke('create_story', () =>
@@ -1127,7 +1329,7 @@ describe('Containers Contract', () => {
       );
       await user.type(screen.getByLabelText(/title/i), 'Orphan Story');
       await user.click(screen.getByRole('button', { name: 'Create story' }));
-      expect(await screen.findByRole('alert')).toHaveTextContent('Failed to create story');
+      expect((await screen.findByRole('alert')).textContent).toBe('Failed to create story');
       fkStoryView.unmount();
 
       // 5. Tauri argument deserialization error (u32 overflow) shows the general sentence
@@ -1142,8 +1344,7 @@ describe('Containers Contract', () => {
       await user.type(screen.getByLabelText(/title/i), 'Too Many Words');
       await user.type(screen.getByLabelText(/target word count/i), '5000000000');
       await user.click(screen.getByRole('button', { name: 'Create story' }));
-      expect(await screen.findByRole('alert')).toHaveTextContent('Failed to create story');
-      expect(screen.getByRole('alert')).not.toHaveTextContent('invalid args');
+      expect((await screen.findByRole('alert')).textContent).toBe('Failed to create story');
       argCreateStoryView.unmount();
 
       useToastStore.setState({ toasts: [] });

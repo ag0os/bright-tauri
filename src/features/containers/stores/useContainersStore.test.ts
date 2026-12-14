@@ -360,7 +360,8 @@ describe('useContainersStore - Optimistic Reordering', () => {
     const cases: Array<{
       run: () => Promise<unknown>;
       fallback: string;
-      refusable?: boolean;
+      refusalMessage?: string;
+      invalidArgsError?: string;
     }> = [
       {
         run: () => useContainersStore.getState().loadContainers('u1'),
@@ -377,7 +378,9 @@ describe('useContainersStore - Optimistic Reordering', () => {
             order: null,
           }),
         fallback: 'Failed to create container',
-        refusable: true,
+        refusalMessage: 'A Novel holds only chapters, not child containers.',
+        invalidArgsError:
+          'invalid args `input` for command `create_container`: missing field `title`',
       },
       {
         run: () => useContainersStore.getState().getContainer('c1'),
@@ -392,7 +395,10 @@ describe('useContainersStore - Optimistic Reordering', () => {
             order: null,
           }),
         fallback: 'Failed to update container',
-        refusable: true,
+        refusalMessage:
+          'Cannot change to Novel because this container holds child containers. A Novel holds only chapters.',
+        invalidArgsError:
+          'invalid args `id` for command `update_container`: command update_container missing required key id',
       },
       {
         run: () => useContainersStore.getState().deleteContainer('c1'),
@@ -408,17 +414,22 @@ describe('useContainersStore - Optimistic Reordering', () => {
       },
     ];
 
-    for (const { run, fallback, refusable } of cases) {
-      if (refusable) {
-        const refusal = { kind: 'refusal', message: 'A Novel holds only chapters.' };
+    for (const { run, fallback, refusalMessage, invalidArgsError } of cases) {
+      if (refusalMessage && invalidArgsError) {
+        const refusal = { kind: 'refusal', message: refusalMessage };
         vi.mocked(invoke).mockRejectedValueOnce(refusal);
         await expect(run()).rejects.toEqual(refusal);
-        expect(useContainersStore.getState().error).toBe('A Novel holds only chapters.');
+        expect(useContainersStore.getState().error).toBe(refusalMessage);
 
         const internal = { kind: 'internal', message: 'Query returned no rows' };
         vi.mocked(invoke).mockRejectedValueOnce(internal);
         await expect(run()).rejects.toEqual(internal);
         expect(useContainersStore.getState().error).toBe(fallback);
+
+        vi.mocked(invoke).mockRejectedValueOnce(invalidArgsError);
+        await expect(run()).rejects.toBe(invalidArgsError);
+        expect(useContainersStore.getState().error).toBe(fallback);
+        expect(useContainersStore.getState().error).not.toBe(invalidArgsError);
       } else {
         vi.mocked(invoke).mockRejectedValueOnce('Query returned no rows');
         await expect(run()).rejects.toBe('Query returned no rows');

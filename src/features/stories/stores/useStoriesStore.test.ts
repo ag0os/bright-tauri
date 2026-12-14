@@ -835,7 +835,8 @@ describe('useStoriesStore - Filter and Sort Functionality', () => {
         command: string;
         run: () => Promise<unknown>;
         fallback: string;
-        refusable?: boolean;
+        refusalMessage?: string;
+        invalidArgsError?: string;
       }> = [
         {
           command: 'list_stories_by_universe',
@@ -861,7 +862,9 @@ describe('useStoriesStore - Filter and Sort Functionality', () => {
               parentVariationId: null,
             }),
           fallback: 'Failed to create story',
-          refusable: true,
+          refusalMessage: 'A Novel holds only chapters.',
+          invalidArgsError:
+            'invalid args `input` for command `create_story`: invalid value: integer `5000000000`, expected u32',
         },
         {
           command: 'get_story',
@@ -872,7 +875,9 @@ describe('useStoriesStore - Filter and Sort Functionality', () => {
           command: 'update_story',
           run: () => useStoriesStore.getState().updateStory('s1', { title: 'Renamed' }),
           fallback: 'Failed to update story',
-          refusable: true,
+          refusalMessage: 'A story inside a Novel must be a chapter.',
+          invalidArgsError:
+            'invalid args `input` for command `update_story`: invalid value: integer `5000000000`, expected u32',
         },
         {
           command: 'delete_story',
@@ -881,17 +886,22 @@ describe('useStoriesStore - Filter and Sort Functionality', () => {
         },
       ];
 
-      for (const { command, run, fallback, refusable } of cases) {
-        if (refusable) {
-          const refusal = { kind: 'refusal', message: 'A Novel holds only chapters.' };
+      for (const { command, run, fallback, refusalMessage, invalidArgsError } of cases) {
+        if (refusalMessage && invalidArgsError) {
+          const refusal = { kind: 'refusal', message: refusalMessage };
           mockTauriInvoke(command, () => Promise.reject(refusal));
           await expect(run()).rejects.toEqual(refusal);
-          expect(useStoriesStore.getState().error).toBe('A Novel holds only chapters.');
+          expect(useStoriesStore.getState().error).toBe(refusalMessage);
 
           const internal = { kind: 'internal', message: 'Query returned no rows' };
           mockTauriInvoke(command, () => Promise.reject(internal));
           await expect(run()).rejects.toEqual(internal);
           expect(useStoriesStore.getState().error).toBe(fallback);
+
+          mockTauriInvoke(command, () => Promise.reject(invalidArgsError));
+          await expect(run()).rejects.toBe(invalidArgsError);
+          expect(useStoriesStore.getState().error).toBe(fallback);
+          expect(useStoriesStore.getState().error).not.toBe(invalidArgsError);
         } else {
           mockTauriInvoke(command, () => Promise.reject('Query returned no rows'));
           await expect(run()).rejects.toBe('Query returned no rows');
