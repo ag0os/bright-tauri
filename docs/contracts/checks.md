@@ -8,7 +8,7 @@ depends_on: []
 tests:
   - scripts/check-floor.tests.mjs
   - scripts/check-rust-floor.tests.mjs
-  - scripts/ci.tests.mjs
+  - scripts/check-ci.tests.mjs
 ---
 
 # Merge-base checks
@@ -81,7 +81,7 @@ Proof: Gate regression tests CHECKS-008 in `scripts/check-floor.tests.mjs` and `
 
 Reason: `scripts/ci.mjs` stopped at the first failure and the Rust floor runs before the TypeScript floor, so a red Rust floor hid the TypeScript floor and the generated type drift check, and accepting a Rust finding by hand silently accepted an unexamined TypeScript floor. Owner ruling 2026-12-15.
 Kind: functional
-Proof: Gate regression tests CHECKS-009 in `scripts/ci.tests.mjs`: after a failing floor the later floors and the drift check still run and the result is non-zero; a failing build or test step stops before the floors with its own status (types, lint, the test suites and the gate tests keep stopping early, as `docs/checks.md` explains); all green exits zero.
+Proof: Gate regression tests CHECKS-009 in `scripts/check-ci.tests.mjs`: after a failing floor the later floors and the drift check still run and the result is non-zero; a failing build or test step stops before the floors with its own status (types, lint, the test suites and the gate tests keep stopping early, as `docs/checks.md` explains); all green exits zero.
 
 ## Owner exclusions
 

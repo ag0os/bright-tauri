@@ -73,7 +73,7 @@ export const gated = [
     'scripts/check-floor.tests.mjs',
     'scripts/check-health-floor.tests.mjs',
     'scripts/check-rust-floor.tests.mjs',
-    'scripts/ci.tests.mjs',
+    'scripts/check-ci.tests.mjs',
   ]),
   {
     // The gate unit tests write into reports/checks; keep only the floors' evidence.

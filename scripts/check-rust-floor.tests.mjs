@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { floorFixture } from './check-fixtures.mjs';
 import { rustFindings } from './check-rust-floor.mjs';
-import { floorFixture } from './gate-fixtures.mjs';
 
 function report(line = 1, summary = 'MissedMutant') {
   return {

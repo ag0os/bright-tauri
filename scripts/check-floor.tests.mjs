@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { floorFixture } from './check-fixtures.mjs';
 import { badMutants, compare } from './check-floor.mjs';
-import { floorFixture } from './gate-fixtures.mjs';
 
 function report(source, line, status = 'Survived') {
   return {

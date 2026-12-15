@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { runSteps } from './ci-steps.mjs';
+import { runSteps } from './check-ci-steps.mjs';
 
 function steps(statuses, ran) {
   return Object.entries(statuses).map(([name, code]) => ({
@@ -45,7 +45,7 @@ test('CHECKS-009 ci.mjs runs when node starts it through a symlinked absolute pa
   try {
     copyFileSync(fileURLToPath(new URL('./ci.mjs', import.meta.url)), path.join(real, 'ci.mjs'));
     writeFileSync(
-      path.join(real, 'ci-steps.mjs'),
+      path.join(real, 'check-ci-steps.mjs'),
       "export const gated = [];\nexport const collected = [];\nexport function runSteps() {\n  console.log('stand-in steps ran');\n  return 3;\n}\n",
     );
     symlinkSync(real, link, 'dir');
@@ -103,7 +103,7 @@ test('CHECKS-009 every failure is named once, and the last one promises nothing 
 });
 
 test('CHECKS-009 the real steps: build and tests gated, the three floors and the drift check collected', async () => {
-  const { collected, gated, typeDrift } = await import('./ci-steps.mjs');
+  const { collected, gated, typeDrift } = await import('./check-ci-steps.mjs');
   assert.deepEqual(
     gated.map((step) => step.name),
     ['types', 'lint', 'frontend tests', 'Rust tests', 'gate tests', 'clear gate test reports'],
@@ -124,19 +124,19 @@ test('CHECKS-009 the real steps: build and tests gated, the three floors and the
     'scripts/check-floor.tests.mjs',
     'scripts/check-health-floor.tests.mjs',
     'scripts/check-rust-floor.tests.mjs',
-    'scripts/ci.tests.mjs',
+    'scripts/check-ci.tests.mjs',
   ]);
 });
 
 test('CHECKS-009 a command killed by a signal counts as failed', async () => {
-  const { status } = await import('./ci-steps.mjs');
+  const { status } = await import('./check-ci-steps.mjs');
   assert.equal(status(process.execPath, ['-e', 'process.exit(0)']), 0);
   assert.equal(status(process.execPath, ['-e', "process.kill(process.pid, 'SIGKILL')"]), 1);
 });
 
 test('CHECKS-009 the drift check fails on stale or untracked generated types', async (t) => {
   const { mkdirSync } = await import('node:fs');
-  const { typeDrift } = await import('./ci-steps.mjs');
+  const { typeDrift } = await import('./check-ci-steps.mjs');
   const { run } = await import('./check-floor.mjs');
   t.mock.method(console, 'error', () => {});
   const directory = mkdtempSync(path.join(tmpdir(), 'bright-drift-'));
