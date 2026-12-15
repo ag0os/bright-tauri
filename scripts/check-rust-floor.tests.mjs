@@ -391,3 +391,17 @@ test('CHECKS-008 the Rust floor reads the record and compares the moved file aga
     await fixture.cleanup();
   }
 });
+
+test('CHECKS-008 a Rust record whose new path lies outside src-tauri/ is refused', async () => {
+  const { resolveMoves } = await import('./check-floor.mjs');
+  assert.throws(
+    () =>
+      resolveMoves({
+        base: ['src/a.rs'],
+        tip: ['src/b.rs'],
+        records: [{ old: 'src-tauri/src/a.rs', new: 'elsewhere/src/b.rs' }],
+        language: 'rust',
+      }),
+    /elsewhere\/src\/b\.rs is not a tip Rust subject/,
+  );
+});

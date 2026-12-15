@@ -878,11 +878,23 @@ test('CHECKS-008 move records come from commit trailers between the base and HEA
     rmSync(directory, { recursive: true, force: true });
   }
   assert.deepEqual(
-    parseMoves('src/a.ts -> src/b.ts\n\nsrc-tauri/src/c.rs -> src-tauri/src/d.rs\n'),
+    parseMoves(
+      'Mutation-Subject-Moved: src/a.ts -> src/b.ts\n\nmutation-subject-moved: src-tauri/src/c.rs -> src-tauri/src/d.rs\n',
+    ),
     [record('src/a.ts', 'src/b.ts'), record('src-tauri/src/c.rs', 'src-tauri/src/d.rs')],
   );
-  for (const text of ['src/a.ts => src/b.ts', 'src/a.ts -> ', 'src/a.ts -> src/b.ts -> src/c.ts'])
-    assert.throws(() => parseMoves(text), /Unreadable Mutation-Subject-Moved record/, text);
+  for (const value of [
+    'src/a.ts => src/b.ts',
+    'src/a.ts -> ',
+    'src/a.ts -> src/b.ts -> src/c.ts',
+    '',
+    '<old path> -> <new path>',
+  ])
+    assert.throws(
+      () => parseMoves(`Mutation-Subject-Moved: ${value}`),
+      /Unreadable Mutation-Subject-Moved record[\s\S]*rewrite the message of the commit/,
+      value,
+    );
 });
 
 test('CHECKS-008 a moved subject compares against its old baseline', async () => {
@@ -985,4 +997,64 @@ test('CHECKS-008 the TypeScript floor reads the record and compares the moved fi
   } finally {
     await fixture.cleanup();
   }
+});
+
+// moveRecords over a scratch repository whose commits after the base carry
+// `messages`.
+async function recordsFrom(messages) {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { moveRecords, run } = await import('./check-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-records-'));
+  try {
+    const git = (...args) =>
+      run('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], directory);
+    git('init', '-q');
+    git('commit', '-q', '--allow-empty', '-m', 'base');
+    const base = git('rev-parse', 'HEAD');
+    for (const message of messages) git('commit', '-q', '--allow-empty', '-m', message);
+    return moveRecords(base, directory);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+test('CHECKS-008 a well-formed record outside the trailer block is prose, not a record', async () => {
+  assert.deepEqual(
+    await recordsFrom([
+      'move\n\nMutation-Subject-Moved: src/c.ts -> src/d.ts\n\nThis closing paragraph is prose.',
+    ]),
+    [],
+  );
+});
+
+test('CHECKS-008 a folded trailer value is read unfolded', async () => {
+  assert.deepEqual(
+    await recordsFrom([
+      'move\n\nMutation-Subject-Moved: src/a.ts ->\n  src/b.ts\nCo-Authored-By: t <t@example.invalid>',
+    ]),
+    [record('src/a.ts', 'src/b.ts')],
+  );
+});
+
+test('CHECKS-008 a trailer with the key and no record is unreadable', async () => {
+  await assert.rejects(
+    recordsFrom(['edit\n\nMutation-Subject-Moved:\nCo-Authored-By: t <t@example.invalid>']),
+    /Unreadable Mutation-Subject-Moved record/,
+  );
+});
+
+test('CHECKS-008 a refusal two records share is printed once', async () => {
+  const { resolveMoves } = await import('./check-floor.mjs');
+  const error = (() => {
+    try {
+      resolveMoves({
+        ...moveState,
+        records: [record(movedFrom, movedTo), record(movedFrom, movedTo)],
+      });
+    } catch (caught) {
+      return caught;
+    }
+  })();
+  assert.equal(error.message.match(/is named by more than one record/g).length, 1);
 });

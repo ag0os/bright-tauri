@@ -500,26 +500,25 @@ export async function selectMutationSubjects(state) {
 // A move is recorded on the branch as a commit trailer, one per moved file:
 //   Mutation-Subject-Moved: <old path> -> <new path>
 // Paths are repository-relative. Git parses the trailer block, so a line in the
-// body is prose, not a record.
+// body is prose, not a record. A record cannot be withdrawn by a later commit.
 const moveTrailer = 'Mutation-Subject-Moved';
+const withdraw =
+  'A record cannot be withdrawn by a later commit: rewrite the message of the commit that carries it on the branch.';
+// `text` is git's trailer output, one `<key>: <value>` per line. A trailer with
+// the key and no `<old> -> <new>` value, an empty one included, is unreadable.
 export function parseMoves(text) {
   return text
-    .split(/[\n\0]/)
-    .map((line) => line.trim())
-    .filter(Boolean)
+    .split('\n')
+    .filter((line) => line.trim())
     .map((line) => {
-      const match = /^(\S+) -> (\S+)$/.exec(line);
-      if (!match) throw new Error(`Unreadable ${moveTrailer} record: ${line}`);
+      const match = /^(\S+) -> (\S+)$/.exec(line.slice(line.indexOf(':') + 1).trim());
+      if (!match) throw new Error(`Unreadable ${moveTrailer} record: ${line.trim()}\n${withdraw}`);
       return { old: match[1], new: match[2] };
     });
 }
 export function moveRecords(base, cwd = root) {
   return parseMoves(
-    run(
-      'git',
-      ['log', `--format=%(trailers:key=${moveTrailer},valueonly,unfold)`, `${base}..HEAD`],
-      cwd,
-    ),
+    run('git', ['log', `--format=%(trailers:key=${moveTrailer},unfold)`, `${base}..HEAD`], cwd),
   );
 }
 
@@ -554,6 +553,7 @@ export function resolveMoves({ base, tip, records = [], language }) {
       problems.push(`${line}: ${entry.new} is already a base ${kind} subject`);
     else moves.set(from, to);
   }
+  if (problems.length) problems.push(withdraw);
   const unrecorded = missing.filter((file) => !own.some((entry) => local(entry.old) === file));
   if (unrecorded.length)
     problems.unshift(
@@ -561,7 +561,8 @@ export function resolveMoves({ base, tip, records = [], language }) {
         `A move is recorded with a commit trailer on the branch, one per file: ` +
         `${moveTrailer}: <old path> -> <new path>`,
     );
-  if (problems.length) throw new Error(problems.join('\n'));
+  // Two identical records give the same refusal twice; print it once.
+  if (problems.length) throw new Error([...new Set(problems)].join('\n'));
   return moves;
 }
 // Base findings and reports carry the old path; compare them under the new one.
