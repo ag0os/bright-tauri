@@ -8,9 +8,12 @@ tree that does not build or pass its tests, and `cargo test` regenerates the
 types the drift check reads. The health floor, the Rust floor, the TypeScript
 floor and the drift check then each run even when an earlier one failed, so a
 red Rust floor no longer hides the TypeScript floor or the drift check; each
-failure is named with its exit status as it happens and again in a closing
-line, and the exit is non-zero if any failed (owner ruling 2026-12-15,
-CHECKS-009). A gated step that returns anything but 0 ends the run non-zero.
+failure (a step that ends with any result but 0, or throws) is named with its
+exit status or error as it happens and again in a closing line, and the exit
+is non-zero if any failed (owner ruling 2026-12-15, CHECKS-009). A gated step
+that returns anything but 0 ends the run non-zero: with its status when that
+is an integer from 1 to 255, and with 1 otherwise, since a process exits with
+its status modulo 256 and 256 would end it green.
 `scripts/ci.mjs` has no main-module guard, so its steps run whatever path node
 is started with (a symlinked one included); the steps and their runner live in
 `scripts/check-ci-steps.mjs`. Floors are invoked by script path, not package
@@ -96,8 +99,10 @@ or the hint's own placeholder text included. A refusal two identical records
 share is printed once.
 The floor then reads the base side's mutants at the old path under the new
 path: unchanged survivors stay old debt; a survivor whose span, replacement or
-trimmed containing line changed is new, as with any edit (an indentation-only
-change is not, because the line is trimmed). A TypeScript rerun of a moved file
+trimmed containing line changed is new, as with any edit. Re-indenting a mutant
+that lies on one line does not make it new, because only the outer whitespace
+of its containing lines is trimmed; a mutant spanning several lines keeps the
+inner lines' indentation in its span and lines, so re-indenting it does. A TypeScript rerun of a moved file
 (CHECKS-006) mutates the old path at base. A missing subject without a record
 (a deletion) stops as before, and the message says how to record a move.
 
@@ -123,11 +128,19 @@ merge base and HEAD is read, so these each fail: a recorded move that a later
 commit reverts (the old path is no longer missing); a file moved twice with a
 record for each step (`a -> b` then `b -> c`); a trailer block holding the
 gate's own placeholder text (unreadable, and it stops both floors whether or
-not a subject moved); the same record repeated in two commits. A branch stacked
-on a parent that carried a record, after the parent was squash-merged, still
-carries the parent's original commit and fails the same way. The remedy is to
+not a subject moved); the same record repeated in two commits. The remedy is to
 rewrite the message of the commit that carries the record on the branch
 (`git rebase -i` or `git commit --amend`) and force-push; the refusal says so.
+A branch stacked on a parent that carried a record still carries the parent's
+original commit after the parent is squash-merged. Where the merge base is
+main's tip, the record's old path is no longer a base subject and the floor
+stops on it ("not a missing base mutation subject"): in the hosted pull request
+run, which checks out the merge of main and the branch, and in a local run
+after main is merged in. A local run before that still uses the old fork point,
+where the record matches, and passes. A plain `git rebase main` clears it, since
+git drops the parent's commit as already upstream; rewriting the parent
+commit's message clears it too, but done before main is merged in it makes
+that local run stop the move as unrecorded.
 Two moves cannot be recorded at all: a move that leaves a file at the old path
 (for example a re-export stub), since nothing is missing and a record fails as
 "not a missing base mutation subject", after which the moved code's old
@@ -333,8 +346,9 @@ manifest full triggers and fail-closed timeouts; context-sensitive identities,
 duplicate limits and nondeterministic mutation outcomes other than base
 timeouts (rerun once, above); removed subjects requiring review;
 package/Vitest ownership. No other retry is added. Moves are accepted only
-through the branch-scoped trailer above, validated by the gate; there is no
-removal allowlist, so a deletion still needs the owner's review.
+through the branch-scoped trailer above, validated by the gate, and there is
+no removal allowlist: a deletion without a record stops for the owner's
+review, and a false record can pass one without it (the known limit above).
 
 ## Check records
 
@@ -354,12 +368,13 @@ named violation it rejects (proofs in `docs/contracts/checks.md`):
   refuses a new path outside `src-tauri/`. Every record refusal ends with how to
   remove a record (rewrite the commit message on the branch).
 - **Every floor runs (CHECKS-009).** Accepts: all steps green, exit zero.
-  Rejects: a failing floor (any non-zero status, or a kill by a signal), with
-  the later floors and the drift check still run, the failure named with its
-  status ("ci: <step> failed (exit <n>)", plus "; the remaining checks still
-  run" unless it is the last) and again in "ci: <n> failed: <steps>", and exit
-  1; a failing build or test step stops before the floors with that step's
-  status, or 1 if it returned anything but an integer.
+  Rejects: a failing floor (any result but 0, a kill by a signal, a command
+  that cannot start, or a throw), with the later floors and the drift check
+  still run, the failure named with its status or error ("ci: <step> failed
+  (exit <n>)" or "(threw: <message>)", plus "; the remaining checks still run"
+  unless it is the last) and again in "ci: <n> failed: <steps>", and exit 1; a
+  failing build or test step stops before the floors with that step's status
+  when it is an integer from 1 to 255, or 1 otherwise.
 - **The `run` exclusion.** Accepts: `src/lib.rs:<line>:<col>: replace run with ()`
   is not listed (and would not be for any other function listed as plain `run`
   in `src/lib.rs`, of which there is none). Rejects (keeps listed): `replace main with ()` in `src/main.rs`
@@ -391,9 +406,17 @@ on main first as its own small PR.
 tree: `LRUCache.test.ts` must select exactly `src/shared/utils/LRUCache.ts`, and
 `src-tauri/src/models/story.rs` must not be a full Rust trigger. Renaming
 either file fails the gate tests loudly and needs an owner edit to
-`scripts/check-*`. `rustFull` and the floors' entry functions now
-take the tip directory from the state (the move tests use it), so the two tests
-could move to fixtures; they still read the live tree.
+`scripts/check-*`. `rustFull` and the floors' entry functions take the tip
+directory from the state (the move tests use it), except the suppression
+scan's `git diff`, which runs in the process's working directory: a fixture
+that edits a file the base already has needs the floor started as a program
+in the fixture, as the entry tests do (`floorProgram` in
+`scripts/check-fixtures.mjs`). The two tests could move to fixtures; they still
+read the live tree. The gate tests' fixture repositories, and the floors they
+start, drop the caller's `GIT_*` variables and its global and system git
+configuration (`isolateGit`), so an exported `GIT_DIR` or `GIT_WORK_TREE`,
+commit signing, hooks, an init template or `status.showUntrackedFiles` neither
+redirect nor fail them.
 
 **Closure size for broad tests.** A test-only edit selects its whole import
 closure. `src/App.test.tsx` reaches 54 of 64 subjects, close to a full run; the
