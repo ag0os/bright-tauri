@@ -481,6 +481,15 @@ export async function selectMutationSubjects(state) {
   };
 }
 
+// A selected base subject missing at the tip stops the floor before any run.
+export function resolveMoves({ base, tip, language }) {
+  const missing = base.filter((file) => !tip.includes(file));
+  const kind = language === 'rust' ? 'Rust' : 'mutation';
+  if (missing.length)
+    throw new Error(`Removed or renamed ${kind} subjects require review: ${missing.join(', ')}`);
+  return new Map();
+}
+
 async function mutationFloor(state) {
   assertSelectablePaths(state.changed);
   assertNoSourceSuppressions(state, 'typescript');
@@ -489,9 +498,7 @@ async function mutationFloor(state) {
   console.log(
     `Mutation subjects base (${base.length}):\n${base.join('\n')}\nMutation subjects tip (${tip.length}):\n${tip.join('\n')}`,
   );
-  const missing = base.filter((file) => !tip.includes(file));
-  if (missing.length)
-    throw new Error(`Removed or renamed mutation subjects require review: ${missing.join(', ')}`);
+  resolveMoves({ base, tip, language: 'typescript' });
   await mutationCompare(
     { baseDirectory: state.directory, tipDirectory: root, base, tip },
     strykerRun,

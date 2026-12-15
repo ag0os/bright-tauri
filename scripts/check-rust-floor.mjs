@@ -17,6 +17,7 @@ import {
   cleanup,
   compare,
   output,
+  resolveMoves,
   root,
   run,
   save,
@@ -308,9 +309,7 @@ function rustFloor(state) {
   console.log(
     `Rust subjects base: ${JSON.stringify(base)}\nRust subjects tip: ${JSON.stringify(tip)}`,
   );
-  const missing = base.filter((file) => !tip.includes(file));
-  if (missing.length)
-    throw new Error(`Removed or renamed Rust subjects require review: ${missing.join(', ')}`);
+  resolveMoves({ base, tip, language: 'rust' });
   if (!base.length && !tip.length) return;
   if (!run('cargo', ['mutants', '--version']).includes('27.1.0'))
     throw new Error('Install cargo-mutants 27.1.0');

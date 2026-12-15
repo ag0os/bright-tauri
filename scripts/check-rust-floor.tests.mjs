@@ -260,3 +260,15 @@ test('CHECKS-005 Rust mutation runs spawn cargo-mutants with a dedicated target 
   assert.equal(options.env.CARGO_PROFILE_TEST_DEBUG, '0');
   assert.equal(options.env.PATH, process.env.PATH);
 });
+
+test('CHECKS-008 an unrecorded missing Rust subject stops the floor', async () => {
+  const { resolveMoves } = await import('./check-floor.mjs');
+  assert.deepEqual(
+    resolveMoves({ base: ['src/a.rs'], tip: ['src/a.rs', 'src/b.rs'], language: 'rust' }),
+    new Map(),
+  );
+  assert.throws(
+    () => resolveMoves({ base: ['src/a.rs'], tip: ['src/b.rs'], language: 'rust' }),
+    /Removed or renamed Rust subjects require review: src\/a\.rs/,
+  );
+});

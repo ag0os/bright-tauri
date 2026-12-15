@@ -724,3 +724,15 @@ test('CHECKS-006 rerun reproduction counts occurrences of one identity', async (
     /reproduced: /,
   );
 });
+
+test('CHECKS-008 an unrecorded missing mutation subject stops the floor', async () => {
+  const { resolveMoves } = await import('./check-floor.mjs');
+  assert.deepEqual(
+    resolveMoves({ base: ['src/a.ts'], tip: ['src/a.ts', 'src/b.ts'], language: 'typescript' }),
+    new Map(),
+  );
+  assert.throws(
+    () => resolveMoves({ base: ['src/a.ts'], tip: ['src/b.ts'], language: 'typescript' }),
+    /Removed or renamed mutation subjects require review: src\/a\.ts/,
+  );
+});
