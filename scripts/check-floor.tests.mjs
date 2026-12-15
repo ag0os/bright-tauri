@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import { badMutants, compare } from './check-floor.mjs';
+import { floorFixture } from './gate-fixtures.mjs';
 
 function report(source, line, status = 'Survived') {
   return {
@@ -922,4 +925,54 @@ test('CHECKS-008 a rerun of a moved subject mutates the old path at base', async
       ['/tip', [movedTo], 'rerun-tip'],
     ],
   );
+});
+
+const strykerFixture = {
+  'stryker.config.mjs': "export default { mutate: ['src/**/*.ts'] };\n",
+  'src/keep.ts': 'export const keep = 1;\n',
+  'src/a/one.ts': 'return true;\n',
+};
+const moveOne = (git, directory) => {
+  mkdirSync(path.join(directory, 'src/b'));
+  git('mv', 'src/a/one.ts', 'src/b/one.ts');
+};
+
+test('CHECKS-008 the TypeScript floor stops on an unrecorded move before any run', async () => {
+  const { mutationFloor } = await import('./check-floor.mjs');
+  const fixture = await floorFixture(strykerFixture, moveOne, 'move one');
+  try {
+    const { runner, calls } = fakeRunner({});
+    await assert.rejects(
+      mutationFloor(fixture.state, runner),
+      /Removed or renamed mutation subjects require review: src\/a\/one\.ts/,
+    );
+    assert.deepEqual(calls, []);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test('CHECKS-008 the TypeScript floor reads the record and compares the moved file against its old baseline', async () => {
+  const { mutationFloor } = await import('./check-floor.mjs');
+  const fixture = await floorFixture(
+    strykerFixture,
+    moveOne,
+    'move one\n\nMutation-Subject-Moved: src/a/one.ts -> src/b/one.ts',
+  );
+  try {
+    const { runner, calls } = fakeRunner({
+      base: at('src/a/one.ts', report('return true;\n', 1)),
+      tip: at('src/b/one.ts', report('return true;\n', 1)),
+    });
+    await mutationFloor(fixture.state, runner);
+    assert.deepEqual(
+      calls.map(({ files, label }) => [files, label]),
+      [
+        [['src/a/one.ts'], 'base'],
+        [['src/b/one.ts'], 'tip'],
+      ],
+    );
+  } finally {
+    await fixture.cleanup();
+  }
 });

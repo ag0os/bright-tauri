@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { rustFindings } from './check-rust-floor.mjs';
+import { floorFixture } from './gate-fixtures.mjs';
 
 function report(line = 1, summary = 'MissedMutant') {
   return {
@@ -331,4 +332,62 @@ test('CHECKS-008 the Rust floor rejects the same invalid records as the TypeScri
       }),
     /more than one record/,
   );
+});
+
+const rustFixture = {
+  'src-tauri/src/keep.rs': 'pub fn keep() {}\n',
+  'src-tauri/src/a.rs': 'pub fn sum(a: i32, b: i32) -> i32 {\n    a + b\n}\n',
+};
+const missed = (file) => JSON.stringify([file, 'sum', 'BinaryOperator', '-', '+', 'a + b']);
+function fakeMutate(findings) {
+  const calls = [];
+  return {
+    calls,
+    mutate: (_directory, subjects, label) => {
+      calls.push([subjects, label]);
+      return findings[label];
+    },
+  };
+}
+const version = () => 'cargo-mutants 27.1.0';
+
+test('CHECKS-008 the Rust floor stops on an unrecorded deletion that leaves no tip subject', async () => {
+  const { rustFloor } = await import('./check-rust-floor.mjs');
+  const fixture = await floorFixture(
+    rustFixture,
+    (git) => git('rm', '-q', 'src-tauri/src/a.rs'),
+    'delete a',
+  );
+  try {
+    const { mutate, calls } = fakeMutate({ base: [], tip: [] });
+    assert.throws(
+      () => rustFloor(fixture.state, mutate, version),
+      /Removed or renamed Rust subjects require review: src\/a\.rs/,
+    );
+    assert.deepEqual(calls, []);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test('CHECKS-008 the Rust floor reads the record and compares the moved file against its old baseline', async () => {
+  const { rustFloor } = await import('./check-rust-floor.mjs');
+  const fixture = await floorFixture(
+    rustFixture,
+    (git) => git('mv', 'src-tauri/src/a.rs', 'src-tauri/src/b.rs'),
+    'move a\n\nMutation-Subject-Moved: src-tauri/src/a.rs -> src-tauri/src/b.rs',
+  );
+  try {
+    const { mutate, calls } = fakeMutate({
+      base: [missed('src/a.rs')],
+      tip: [missed('src/b.rs')],
+    });
+    rustFloor(fixture.state, mutate, version);
+    assert.deepEqual(calls, [
+      [['src/a.rs'], 'base'],
+      [['src/b.rs'], 'tip'],
+    ]);
+  } finally {
+    await fixture.cleanup();
+  }
 });
