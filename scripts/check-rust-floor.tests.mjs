@@ -272,3 +272,63 @@ test('CHECKS-008 an unrecorded missing Rust subject stops the floor', async () =
     /Removed or renamed Rust subjects require review: src\/a\.rs/,
   );
 });
+
+test('CHECKS-008 the Rust floor accepts a recorded move and compares it against the old baseline', async () => {
+  const { remapFindings, resolveMoves } = await import('./check-floor.mjs');
+  const state = {
+    base: ['src/keep.rs', 'src/a.rs'],
+    tip: ['src/keep.rs', 'src/b.rs'],
+    language: 'rust',
+  };
+  const moved = { old: 'src-tauri/src/a.rs', new: 'src-tauri/src/b.rs' };
+  const moves = resolveMoves({ ...state, records: [moved] });
+  assert.deepEqual(moves, new Map([['src/a.rs', 'src/b.rs']]));
+  const base = rustFindings(report(), () => 'a + b\n');
+  const tipReport = report(2);
+  tipReport.outcomes[1].scenario.Mutant.file = 'src/b.rs';
+  const tip = rustFindings(tipReport, () => '// moved\na + b\n');
+  assert.notDeepEqual(base, tip);
+  assert.deepEqual(remapFindings(base, moves), tip);
+});
+
+test('CHECKS-008 the Rust floor rejects the same invalid records as the TypeScript floor', async () => {
+  const { resolveMoves } = await import('./check-floor.mjs');
+  const state = {
+    base: ['src/keep.rs', 'src/a.rs'],
+    tip: ['src/keep.rs', 'src/b.rs'],
+    language: 'rust',
+  };
+  const record = (from, to) => ({ old: `src-tauri/${from}`, new: `src-tauri/${to}` });
+  assert.throws(
+    () => resolveMoves({ ...state, records: [] }),
+    /Removed or renamed Rust subjects require review: src\/a\.rs[\s\S]*Mutation-Subject-Moved: <old path> -> <new path>/,
+  );
+  assert.throws(
+    () => resolveMoves({ ...state, records: [record('src/a.rs', 'tests/a.rs')] }),
+    /src-tauri\/tests\/a\.rs is not a tip Rust subject/,
+  );
+  assert.throws(
+    () => resolveMoves({ ...state, records: [{ old: 'src-tauri/src/a.rs', new: 'src/a.rs' }] }),
+    /src\/a\.rs is not a tip Rust subject/,
+  );
+  assert.throws(
+    () => resolveMoves({ ...state, records: [record('src/a.rs', 'src/keep.rs')] }),
+    /src-tauri\/src\/keep\.rs is already a base Rust subject/,
+  );
+  assert.throws(
+    () =>
+      resolveMoves({
+        ...state,
+        records: [record('src/a.rs', 'src/b.rs'), record('src/keep.rs', 'src/c.rs')],
+      }),
+    /src-tauri\/src\/keep\.rs is not a missing base Rust subject/,
+  );
+  assert.throws(
+    () =>
+      resolveMoves({
+        ...state,
+        records: [record('src/a.rs', 'src/b.rs'), record('src/a.rs', 'src/b.rs')],
+      }),
+    /more than one record/,
+  );
+});

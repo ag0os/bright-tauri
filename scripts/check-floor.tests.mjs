@@ -736,3 +736,190 @@ test('CHECKS-008 an unrecorded missing mutation subject stops the floor', async 
     /Removed or renamed mutation subjects require review: src\/a\.ts/,
   );
 });
+
+// CHECKS-008 fixtures: one base subject moved to a new tip subject.
+const movedFrom = 'src/features/a/Modal.tsx';
+const movedTo = 'src/shared/Modal.tsx';
+const moveState = {
+  base: ['src/keep.ts', movedFrom],
+  tip: ['src/keep.ts', movedTo],
+  language: 'typescript',
+};
+const record = (from, to) => ({ old: from, new: to });
+function at(file, data) {
+  return { files: { [file]: data.files['src/example.ts'] } };
+}
+
+test('CHECKS-008 a recorded move passes and maps the old path onto the new one', async () => {
+  const { resolveMoves } = await import('./check-floor.mjs');
+  const moves = resolveMoves({ ...moveState, records: [record(movedFrom, movedTo)] });
+  assert.deepEqual(moves, new Map([[movedFrom, movedTo]]));
+});
+
+test('CHECKS-008 a deletion without a record still stops and says how to record a move', async () => {
+  const { resolveMoves } = await import('./check-floor.mjs');
+  assert.throws(
+    () => resolveMoves({ ...moveState, records: [] }),
+    /Removed or renamed mutation subjects require review: src\/features\/a\/Modal\.tsx[\s\S]*Mutation-Subject-Moved: <old path> -> <new path>/,
+  );
+});
+
+test('CHECKS-008 a move onto a path outside the tip subjects fails', async () => {
+  const { resolveMoves } = await import('./check-floor.mjs');
+  assert.throws(
+    () =>
+      resolveMoves({
+        ...moveState,
+        tip: ['src/keep.ts'],
+        records: [record(movedFrom, 'src/test-utils/Modal.tsx')],
+      }),
+    /src\/test-utils\/Modal\.tsx is not a tip mutation subject/,
+  );
+});
+
+test('CHECKS-008 a move onto a path that is a base subject fails', async () => {
+  const { resolveMoves } = await import('./check-floor.mjs');
+  assert.throws(
+    () => resolveMoves({ ...moveState, records: [record(movedFrom, 'src/keep.ts')] }),
+    /src\/keep\.ts is already a base mutation subject/,
+  );
+});
+
+test('CHECKS-008 a record that matches no missing subject fails', async () => {
+  const { resolveMoves } = await import('./check-floor.mjs');
+  for (const from of ['src/keep.ts', 'src/never.ts']) {
+    assert.throws(
+      () =>
+        resolveMoves({
+          ...moveState,
+          records: [record(movedFrom, movedTo), record(from, 'src/other.ts')],
+        }),
+      new RegExp(`${from.replace(/\./g, '\\.')} is not a missing base mutation subject`),
+      from,
+    );
+  }
+});
+
+test('CHECKS-008 a record used twice fails', async () => {
+  const { resolveMoves } = await import('./check-floor.mjs');
+  const twoMoved = {
+    base: [movedFrom, 'src/features/a/Other.tsx'],
+    tip: [movedTo, 'src/shared/Other.tsx'],
+    language: 'typescript',
+  };
+  for (const records of [
+    [record(movedFrom, movedTo), record(movedFrom, movedTo)],
+    [record(movedFrom, movedTo), record(movedFrom, 'src/shared/Other.tsx')],
+    [record(movedFrom, movedTo), record('src/features/a/Other.tsx', movedTo)],
+  ]) {
+    assert.throws(() => resolveMoves({ ...twoMoved, records }), /more than one record/);
+  }
+});
+
+test('CHECKS-008 each floor reads only its own records', async () => {
+  const { resolveMoves } = await import('./check-floor.mjs');
+  const rust = record('src-tauri/src/a.rs', 'src-tauri/src/b.rs');
+  assert.deepEqual(
+    resolveMoves({ ...moveState, records: [record(movedFrom, movedTo), rust] }),
+    new Map([[movedFrom, movedTo]]),
+  );
+  assert.throws(
+    () =>
+      resolveMoves({ base: ['src/a.rs'], tip: ['src/a.rs'], records: [rust], language: 'rust' }),
+    /src-tauri\/src\/a\.rs is not a missing base Rust subject/,
+  );
+});
+
+test('CHECKS-008 move records come from commit trailers between the base and HEAD', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { moveRecords, parseMoves, run } = await import('./check-floor.mjs');
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-moves-'));
+  try {
+    const git = (...args) =>
+      run('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], directory);
+    git('init', '-q');
+    git(
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'base\n\nMutation-Subject-Moved: src/x.ts -> src/y.ts',
+    );
+    const base = git('rev-parse', 'HEAD');
+    git(
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'move\n\nBody text.\n\nMutation-Subject-Moved: src/a.ts -> src/b.ts\nCo-Authored-By: t <t@example.invalid>',
+    );
+    git(
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'Mutation-Subject-Moved: src/c.ts -> src/d.ts is prose, not a trailer',
+    );
+    assert.deepEqual(moveRecords(base, directory), [record('src/a.ts', 'src/b.ts')]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+  assert.deepEqual(
+    parseMoves('src/a.ts -> src/b.ts\n\nsrc-tauri/src/c.rs -> src-tauri/src/d.rs\n'),
+    [record('src/a.ts', 'src/b.ts'), record('src-tauri/src/c.rs', 'src-tauri/src/d.rs')],
+  );
+  for (const text of ['src/a.ts => src/b.ts', 'src/a.ts -> ', 'src/a.ts -> src/b.ts -> src/c.ts'])
+    assert.throws(() => parseMoves(text), /Unreadable Mutation-Subject-Moved record/, text);
+});
+
+test('CHECKS-008 a moved subject compares against its old baseline', async () => {
+  const { mutationCompare } = await import('./check-floor.mjs');
+  const state = { baseDirectory: '/base', tipDirectory: '/tip', base: [movedFrom], tip: [movedTo] };
+  const reports = {
+    base: at(movedFrom, report('return true;\n', 1)),
+    tip: at(movedTo, report('// moved\nreturn true;\n', 2)),
+  };
+  await assert.rejects(mutationCompare(state, fakeRunner(reports).runner), /1 new findings/);
+  await mutationCompare(
+    { ...state, moves: new Map([[movedFrom, movedTo]]) },
+    fakeRunner(reports).runner,
+  );
+  // A survivor on a changed line of the moved file is still new.
+  reports.tip = at(movedTo, report('return  true;\n', 1));
+  await assert.rejects(
+    mutationCompare(
+      { ...state, moves: new Map([[movedFrom, movedTo]]) },
+      fakeRunner(reports).runner,
+    ),
+    /1 new findings/,
+  );
+});
+
+test('CHECKS-008 a rerun of a moved subject mutates the old path at base', async () => {
+  const { mutationCompare } = await import('./check-floor.mjs');
+  const state = {
+    baseDirectory: '/base',
+    tipDirectory: '/tip',
+    base: [movedFrom],
+    tip: [movedTo],
+    moves: new Map([[movedFrom, movedTo]]),
+  };
+  const { runner, calls } = fakeRunner({
+    base: at(movedFrom, report('return true;\n', 1, 'Timeout')),
+    tip: at(movedTo, report('return true;\n', 1)),
+    'rerun-base': at(movedFrom, report('return true;\n', 1, 'Killed')),
+    'rerun-tip': at(movedTo, report('return true;\n', 1)),
+  });
+  await assert.rejects(mutationCompare(state, runner), /reproduced: /);
+  assert.deepEqual(
+    calls.map(({ directory, files, label }) => [directory, files, label]),
+    [
+      ['/base', [movedFrom], 'base'],
+      ['/tip', [movedTo], 'tip'],
+      ['/base', [movedFrom], 'rerun-base'],
+      ['/tip', [movedTo], 'rerun-tip'],
+    ],
+  );
+});

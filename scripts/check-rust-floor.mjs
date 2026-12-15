@@ -4,7 +4,8 @@
  * shifts are stable; context edits can flag old debt, and identical duplicate
  * expressions can swap outcomes. Counts retain duplicate missed mutants.
  * Cargo-mutants 27.1.0 uses one-based columns. Timeouts are inconclusive and fail
- * closed, as do incomplete reports, failed baselines and removed subjects.
+ * closed, as do incomplete reports, failed baselines and removed subjects that
+ * the branch does not record as moved (`resolveMoves` in check-floor.mjs).
  * Runs are serial and share a target cache, not mutated source or test results.
  */
 import { spawnSync } from 'node:child_process';
@@ -16,7 +17,9 @@ import {
   assertSelectablePaths,
   cleanup,
   compare,
+  moveRecords,
   output,
+  remapFindings,
   resolveMoves,
   root,
   run,
@@ -309,11 +312,16 @@ function rustFloor(state) {
   console.log(
     `Rust subjects base: ${JSON.stringify(base)}\nRust subjects tip: ${JSON.stringify(tip)}`,
   );
-  resolveMoves({ base, tip, language: 'rust' });
+  const moves = resolveMoves({ base, tip, records: moveRecords(state.base), language: 'rust' });
+  for (const [from, to] of moves) console.log(`Rust subject moved: ${from} -> ${to}`);
   if (!base.length && !tip.length) return;
   if (!run('cargo', ['mutants', '--version']).includes('27.1.0'))
     throw new Error('Install cargo-mutants 27.1.0');
-  compare(rustRun(state.directory, base, 'base'), rustRun(root, tip, 'tip'), 'rust-mutation');
+  compare(
+    remapFindings(rustRun(state.directory, base, 'base'), moves),
+    rustRun(root, tip, 'tip'),
+    'rust-mutation',
+  );
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   let state;
