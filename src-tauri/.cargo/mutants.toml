@@ -2,6 +2,8 @@
 exclude_globs = []
 # run() starts the Tauri event loop and never returns, so no test can call it and
 # its whole-function mutant is missed on every branch (owner ruling 2026-12-15).
-# Anchored to src/lib.rs and the exact name: main, run_migrations and methods
-# named run (named Type::run) stay mutated.
+# The expression matches a listed name, not a declaration: it reaches any
+# function cargo-mutants lists as plain `run` in src/lib.rs, which includes a
+# fn run() inside a const or static initializer there. None exists today.
+# main, run_migrations and methods (listed as Type::run) stay mutated.
 exclude_re = ['^src/lib\.rs:[0-9]+:[0-9]+: replace run with \(\)$']
