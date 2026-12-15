@@ -1,42 +1,87 @@
 import { spawnSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
-function run(command, args, cwd = root) {
+// The exit status of one command, its output shown as it runs.
+function status(command, args, cwd = root) {
   const result = spawnSync(command, args, { cwd, stdio: 'inherit' });
   if (result.error) console.error(result.error.message);
-  if (result.status !== 0) process.exit(result.status ?? 1);
+  return result.status ?? 1;
 }
 
-run('tsc', ['--noEmit']);
-run('npm', ['run', 'lint:all']);
-run('npm', ['run', 'test:run']);
-run('cargo', ['test'], fileURLToPath(new URL('../src-tauri/', import.meta.url)));
-run('node', [
-  '--test',
-  'scripts/check-floor.tests.mjs',
-  'scripts/check-health-floor.tests.mjs',
-  'scripts/check-rust-floor.tests.mjs',
-]);
-// The gate unit tests write into reports/checks; keep only the floors' evidence.
-rmSync(new URL('../reports/checks/', import.meta.url), { recursive: true, force: true });
-run('node', ['scripts/check-health-floor.mjs']);
-run('node', ['scripts/check-rust-floor.mjs']);
-run('node', ['scripts/check-floor.mjs']);
+// `gated` steps stop at the first failure: the floors would compare a tree that
+// does not build or pass its tests, and cargo test regenerates the types the
+// drift check reads. Every `collected` step then runs whatever an earlier one
+// returned, so a red Rust floor cannot hide the TypeScript floor or the drift
+// check; each failure is named and the result is non-zero if any failed.
+// Steps are { name, run } with run returning an exit status.
+export function runSteps(gated, collected) {
+  for (const step of gated) {
+    const code = step.run();
+    if (code !== 0) return code;
+  }
+  const failed = [];
+  for (const step of collected) {
+    if (step.run() === 0) continue;
+    failed.push(step.name);
+    console.error(`ci: ${step.name} failed; the remaining checks still run.`);
+  }
+  if (failed.length) {
+    console.error(`ci: ${failed.length} failed: ${failed.join(', ')}`);
+    return 1;
+  }
+  console.log('All checks passed, including generated TS type drift.');
+  return 0;
+}
 
 // cargo test regenerates these files via ts-rs, including previously untracked types.
-const drift = spawnSync('git', ['status', '--porcelain', '--', 'src/types'], {
-  cwd: root,
-  encoding: 'utf8',
-});
-if (drift.error) console.error(drift.error.message);
-if (drift.status !== 0) process.exit(drift.status ?? 1);
-if (drift.stdout.trim()) {
-  run('git', ['status', '--short', '--', 'src/types']);
-  run('git', ['diff', '--', 'src/types']);
+function typeDrift() {
+  const drift = spawnSync('git', ['status', '--porcelain', '--', 'src/types'], {
+    cwd: root,
+    encoding: 'utf8',
+  });
+  if (drift.error) console.error(drift.error.message);
+  if (drift.status !== 0) return drift.status ?? 1;
+  if (!drift.stdout.trim()) return 0;
+  status('git', ['status', '--short', '--', 'src/types']);
+  status('git', ['diff', '--', 'src/types']);
   console.error("src/types is stale: run 'cd src-tauri && cargo test --lib' and commit the result");
-  process.exit(1);
+  return 1;
 }
-console.log('All checks passed, including generated TS type drift.');
+
+const command = (name, ...args) => ({ name, run: () => status(...args) });
+
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  process.exitCode = runSteps(
+    [
+      command('types', 'tsc', ['--noEmit']),
+      command('lint', 'npm', ['run', 'lint:all']),
+      command('frontend tests', 'npm', ['run', 'test:run']),
+      command('Rust tests', 'cargo', ['test'], path.join(root, 'src-tauri')),
+      command('gate tests', 'node', [
+        '--test',
+        'scripts/check-floor.tests.mjs',
+        'scripts/check-health-floor.tests.mjs',
+        'scripts/check-rust-floor.tests.mjs',
+        'scripts/ci.tests.mjs',
+      ]),
+      {
+        // The gate unit tests write into reports/checks; keep only the floors' evidence.
+        name: 'clear gate test reports',
+        run: () => {
+          rmSync(path.join(root, 'reports/checks'), { recursive: true, force: true });
+          return 0;
+        },
+      },
+    ],
+    [
+      command('health floor', 'node', ['scripts/check-health-floor.mjs']),
+      command('Rust mutation floor', 'node', ['scripts/check-rust-floor.mjs']),
+      command('TypeScript mutation floor', 'node', ['scripts/check-floor.mjs']),
+      { name: 'generated type drift', run: typeDrift },
+    ],
+  );
+}
