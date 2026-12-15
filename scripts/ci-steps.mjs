@@ -17,18 +17,22 @@ export function status(command, args, cwd = root) {
 // drift check reads. Every `collected` step then runs whatever an earlier one
 // returned, so a red Rust floor cannot hide the TypeScript floor or the drift
 // check; each failure is named and the result is non-zero if any failed.
-// Steps are { name, run } with run returning an exit status.
+// Steps are { name, run } with run returning an exit status. A gated result
+// that is not 0 ends the run with that status, or with 1 if it is not an
+// integer, so a step that returns nothing cannot end the run green.
 export function runSteps(gated, collected) {
   for (const step of gated) {
     const code = step.run();
-    if (code !== 0) return code;
+    if (code !== 0) return Number.isInteger(code) ? code : 1;
   }
   const failed = [];
-  for (const step of collected) {
-    if (step.run() === 0) continue;
+  collected.forEach((step, index) => {
+    const code = step.run();
+    if (code === 0) return;
     failed.push(step.name);
-    console.error(`ci: ${step.name} failed; the remaining checks still run.`);
-  }
+    const rest = index < collected.length - 1 ? '; the remaining checks still run' : '';
+    console.error(`ci: ${step.name} failed (exit ${code})${rest}.`);
+  });
   if (failed.length) {
     console.error(`ci: ${failed.length} failed: ${failed.join(', ')}`);
     return 1;
