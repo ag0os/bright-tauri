@@ -580,7 +580,9 @@ function remapReport(report, moves) {
   };
 }
 
-async function mutationFloor(state) {
+// `runner` is the Stryker seam for the gate tests; the gate uses strykerRun.
+export async function mutationFloor(state, runner = strykerRun) {
+  const tipDirectory = state.tipDirectory ?? root;
   assertSelectablePaths(state.changed);
   assertNoSourceSuppressions(state, 'typescript');
   const { full, base, tip } = await selectMutationSubjects(state);
@@ -591,14 +593,11 @@ async function mutationFloor(state) {
   const moves = resolveMoves({
     base,
     tip,
-    records: moveRecords(state.base),
+    records: moveRecords(state.base, tipDirectory),
     language: 'typescript',
   });
   for (const [from, to] of moves) console.log(`Mutation subject moved: ${from} -> ${to}`);
-  await mutationCompare(
-    { baseDirectory: state.directory, tipDirectory: root, base, tip, moves },
-    strykerRun,
-  );
+  await mutationCompare({ baseDirectory: state.directory, tipDirectory, base, tip, moves }, runner);
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   let state;

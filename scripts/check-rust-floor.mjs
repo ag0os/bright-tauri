@@ -269,7 +269,8 @@ function separateRustTestNames(directory) {
   return names;
 }
 export function rustFull(state) {
-  const trees = [separateRustTestNames(state.directory), separateRustTestNames(root)];
+  const tipDirectory = state.tipDirectory ?? root;
+  const trees = [separateRustTestNames(state.directory), separateRustTestNames(tipDirectory)];
   const separate = new Set(trees.flatMap((names) => [...(names ?? [])]));
   return state.changed.some((file) => {
     if (/^src-tauri\/(tests\/|\.cargo\/|Cargo\.(toml|lock)$|build\.rs$)/.test(file)) return true;
@@ -285,7 +286,7 @@ export function rustFull(state) {
     )
       return true;
     if (/(^|\/)(tests?)(\/|\.rs$)|(_tests?|\.test)\.rs$/.test(file)) return true;
-    return [state.directory, root].some((directory) => {
+    return [state.directory, tipDirectory].some((directory) => {
       try {
         return /^\s*#!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/m.test(
           readFileSync(path.join(directory, file), 'utf8'),
@@ -297,7 +298,14 @@ export function rustFull(state) {
     });
   });
 }
-function rustFloor(state) {
+// `mutate` and `version` are seams for the gate tests; the gate uses rustRun
+// and the installed cargo-mutants.
+export function rustFloor(
+  state,
+  mutate = rustRun,
+  version = () => run('cargo', ['mutants', '--version']),
+) {
+  const tipDirectory = state.tipDirectory ?? root;
   assertSelectablePaths(state.changed);
   assertNoSourceSuppressions(state, 'rust');
   const all = (directory) =>
@@ -307,19 +315,23 @@ function rustFloor(state) {
     state.changed.filter((file) => file.startsWith('src-tauri/')).map((file) => file.slice(10)),
   );
   const base = all(state.directory).filter((file) => full || changed.has(file));
-  const tip = all(root).filter((file) => full || changed.has(file));
+  const tip = all(tipDirectory).filter((file) => full || changed.has(file));
   save('rust-subjects.json', { baseCommit: state.base, full, base, tip });
   console.log(
     `Rust subjects base: ${JSON.stringify(base)}\nRust subjects tip: ${JSON.stringify(tip)}`,
   );
-  const moves = resolveMoves({ base, tip, records: moveRecords(state.base), language: 'rust' });
+  const moves = resolveMoves({
+    base,
+    tip,
+    records: moveRecords(state.base, tipDirectory),
+    language: 'rust',
+  });
   for (const [from, to] of moves) console.log(`Rust subject moved: ${from} -> ${to}`);
   if (!base.length && !tip.length) return;
-  if (!run('cargo', ['mutants', '--version']).includes('27.1.0'))
-    throw new Error('Install cargo-mutants 27.1.0');
+  if (!version().includes('27.1.0')) throw new Error('Install cargo-mutants 27.1.0');
   compare(
-    remapFindings(rustRun(state.directory, base, 'base'), moves),
-    rustRun(root, tip, 'tip'),
+    remapFindings(mutate(state.directory, base, 'base'), moves),
+    mutate(tipDirectory, tip, 'tip'),
     'rust-mutation',
   );
 }
