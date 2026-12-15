@@ -18,20 +18,28 @@ export function status(command, args, cwd = root) {
 // returned, so a red Rust floor cannot hide the TypeScript floor or the drift
 // check; each failure is named and the result is non-zero if any failed.
 // Steps are { name, run } with run returning an exit status. A gated result
-// that is not 0 ends the run with that status, or with 1 if it is not an
-// integer, so a step that returns nothing cannot end the run green.
+// that is not 0 ends the run with that status when it is an integer from 1 to
+// 255, and with 1 otherwise: a process exits with its status modulo 256, so
+// 256 would end it green, and a step that returns nothing cannot either. A
+// collected step that throws counts as failed, and the later steps still run.
 export function runSteps(gated, collected) {
   for (const step of gated) {
     const code = step.run();
-    if (code !== 0) return Number.isInteger(code) ? code : 1;
+    if (code !== 0) return Number.isInteger(code) && code > 0 && code < 256 ? code : 1;
   }
   const failed = [];
   collected.forEach((step, index) => {
-    const code = step.run();
-    if (code === 0) return;
+    let outcome;
+    try {
+      const code = step.run();
+      if (code === 0) return;
+      outcome = `exit ${code}`;
+    } catch (error) {
+      outcome = `threw: ${error instanceof Error ? error.message : String(error)}`;
+    }
     failed.push(step.name);
     const rest = index < collected.length - 1 ? '; the remaining checks still run' : '';
-    console.error(`ci: ${step.name} failed (exit ${code})${rest}.`);
+    console.error(`ci: ${step.name} failed (${outcome})${rest}.`);
   });
   if (failed.length) {
     console.error(`ci: ${failed.length} failed: ${failed.join(', ')}`);
