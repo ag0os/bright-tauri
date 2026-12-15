@@ -101,3 +101,60 @@ test('CHECKS-009 every failure is named once, and the last one promises nothing 
     'ci: 3 failed: health, typescript, drift',
   ]);
 });
+
+test('CHECKS-009 the real steps: build and tests gated, the three floors and the drift check collected', async () => {
+  const { collected, gated, typeDrift } = await import('./ci-steps.mjs');
+  assert.deepEqual(
+    gated.map((step) => step.name),
+    ['types', 'lint', 'frontend tests', 'Rust tests', 'gate tests', 'clear gate test reports'],
+  );
+  assert.deepEqual(
+    collected.map((step) => [step.name, step.command]),
+    [
+      ['health floor', ['node', 'scripts/check-health-floor.mjs']],
+      ['Rust mutation floor', ['node', 'scripts/check-rust-floor.mjs']],
+      ['TypeScript mutation floor', ['node', 'scripts/check-floor.mjs']],
+      ['generated type drift', undefined],
+    ],
+  );
+  assert.equal(collected[3].run, typeDrift);
+  assert.deepEqual(gated.find((step) => step.name === 'gate tests').command, [
+    'node',
+    '--test',
+    'scripts/check-floor.tests.mjs',
+    'scripts/check-health-floor.tests.mjs',
+    'scripts/check-rust-floor.tests.mjs',
+    'scripts/ci.tests.mjs',
+  ]);
+});
+
+test('CHECKS-009 a command killed by a signal counts as failed', async () => {
+  const { status } = await import('./ci-steps.mjs');
+  assert.equal(status(process.execPath, ['-e', 'process.exit(0)']), 0);
+  assert.equal(status(process.execPath, ['-e', "process.kill(process.pid, 'SIGKILL')"]), 1);
+});
+
+test('CHECKS-009 the drift check fails on stale or untracked generated types', async (t) => {
+  const { mkdirSync } = await import('node:fs');
+  const { typeDrift } = await import('./ci-steps.mjs');
+  const { run } = await import('./check-floor.mjs');
+  t.mock.method(console, 'error', () => {});
+  const directory = mkdtempSync(path.join(tmpdir(), 'bright-drift-'));
+  try {
+    const git = (...args) =>
+      run('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], directory);
+    git('init', '-q');
+    mkdirSync(path.join(directory, 'src/types'), { recursive: true });
+    writeFileSync(path.join(directory, 'src/types/A.ts'), 'export type A = 1;\n');
+    git('add', '.');
+    git('commit', '-qm', 'types');
+    assert.equal(typeDrift(directory), 0);
+    writeFileSync(path.join(directory, 'src/types/A.ts'), 'export type A = 2;\n');
+    assert.equal(typeDrift(directory), 1);
+    git('checkout', '-q', '--', 'src/types');
+    writeFileSync(path.join(directory, 'src/types/B.ts'), 'export type B = 1;\n');
+    assert.equal(typeDrift(directory), 1);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

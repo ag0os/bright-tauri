@@ -88,5 +88,5 @@ export const collected = [
   command('health floor', 'node', ['scripts/check-health-floor.mjs']),
   command('Rust mutation floor', 'node', ['scripts/check-rust-floor.mjs']),
   command('TypeScript mutation floor', 'node', ['scripts/check-floor.mjs']),
-  { name: 'generated type drift', run: () => typeDrift() },
+  { name: 'generated type drift', run: typeDrift },
 ];
