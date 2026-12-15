@@ -1,2 +1,7 @@
 # Owner-reviewed mutation exclusions belong here, never in application source.
 exclude_globs = []
+# run() starts the Tauri event loop and never returns, so no test can call it and
+# its whole-function mutant is missed on every branch (owner ruling 2026-12-15).
+# Anchored to src/lib.rs and the exact name: main, run_migrations and methods
+# named run (named Type::run) stay mutated.
+exclude_re = ['^src/lib\.rs:[0-9]+:[0-9]+: replace run with \(\)$']
