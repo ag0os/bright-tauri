@@ -3,10 +3,12 @@ component: checks
 covers:
   - scripts/check-floor.mjs
   - scripts/check-rust-floor.mjs
+  - scripts/ci.mjs
 depends_on: []
 tests:
   - scripts/check-floor.tests.mjs
   - scripts/check-rust-floor.tests.mjs
+  - scripts/ci.tests.mjs
 ---
 
 # Merge-base checks
@@ -68,3 +70,19 @@ Proof: Gate regression test CHECKS-005 observes the options `rustRun` passes to 
 Reason: a static mutant can end `Timeout` at the base under load, which counts as detected, and `Survived` at the tip on identical code, so the floor reported existing survivors as new (three runs of one PR gave 10, 17 and 1 such findings, each a different set). Owner ruling B5, 2026-12-02.
 Kind: functional
 Proof: Gate regression tests CHECKS-006 in `scripts/check-floor.tests.mjs`. A new finding whose base mutant ended `Timeout` is rerun once at base and tip, mutating only its file with the same configuration; it passes when the rerun base no longer detects it, fails when it reproduces (any bad outcome at the rerun tip against a detected rerun base), and fails closed when the rerun errors, times out again at base or lacks the mutant. Any other new finding fails without a rerun. Recorded live rerun on PR A's retained reports in b5-report.md for add-checks.
+
+### CHECKS-008 A moved mutation subject compares against its old baseline only when the branch records the move
+
+Reason: the path is part of both floors' identities, and the removed-subject stop cannot tell a move from a deletion or from code leaving the floor, so a forced move (a structure rule moved `CreateStoryModal.tsx`) either stopped the floor before any run or, with the stop lifted, counted the file's old debt as new. A move the writer states and the gate validates keeps the code in the floor and its old debt old. Owner ruling 2026-12-15; the trailer and its rules are in `docs/checks.md`, "Moved subjects".
+Kind: functional
+Proof: Gate regression tests CHECKS-008 in `scripts/check-floor.tests.mjs` and `scripts/check-rust-floor.tests.mjs`. An unrecorded missing subject stops both floors, and the message says how to record a move. A `Mutation-Subject-Moved: <old> -> <new>` trailer between the merge base and HEAD (git's trailer block only) is accepted when the old path is a missing base subject, the new path a tip subject and not a base subject, and no path is named by two records; it fails when the new path is outside the tip subjects, is a base subject, when the record matches no missing subject, when a path is named twice, or when the record is unreadable. Each floor reads only its own records (old path under `src-tauri/` for Rust). An accepted move compares the base side's mutants under the new path: an unchanged survivor is old, one on a changed line is new, and a TypeScript rerun mutates the old path at base. Recorded live run on `stories-in-containers` in builder-report.md for gate-floor-rules.
+
+### CHECKS-009 `npm run ci` runs every floor and the drift check after a floor fails
+
+Reason: `scripts/ci.mjs` stopped at the first failure and the Rust floor runs before the TypeScript floor, so a red Rust floor hid the TypeScript floor and the generated type drift check, and accepting a Rust finding by hand silently accepted an unexamined TypeScript floor. Owner ruling 2026-12-15.
+Kind: functional
+Proof: Gate regression tests CHECKS-009 in `scripts/ci.tests.mjs`: after a failing floor the later floors and the drift check still run and the result is non-zero; a failing build or test step stops before the floors with its own status (types, lint, the test suites and the gate tests keep stopping early, as `docs/checks.md` explains); all green exits zero.
+
+## Owner exclusions
+
+Mutation exclusions live only in the owned `stryker.config.mjs` and `src-tauri/.cargo/mutants.toml`, each listed with its reason in `docs/checks.md`. Today: the `replace run with ()` mutant on `src-tauri/src/lib.rs` (owner ruling 2026-12-15). Reason: `run()` starts the Tauri event loop and never returns, so no test reaches it and the mutant is missed on main; its identity carries the whole body, so every edit of `run()` reported it as new. Proof: `cargo +1.99.0 mutants --list` in `src-tauri` with the owned config, 189 mutants before and 188 after, recorded in `docs/checks.md`.
