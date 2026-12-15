@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { floorFixture } from './check-fixtures.mjs';
+import { floorFixture, floorProgram, isolateGit } from './check-fixtures.mjs';
 import { badMutants, compare } from './check-floor.mjs';
+
+isolateGit();
 
 function report(source, line, status = 'Survived') {
   return {
@@ -974,7 +976,7 @@ test('CHECKS-008 the TypeScript floor stops on an unrecorded move before any run
   }
 });
 
-test('CHECKS-008 the TypeScript floor reads the record and compares the moved file against its old baseline', async () => {
+test('CHECKS-008 the TypeScript floor reads the record and compares the moved file against its old baseline', async (t) => {
   const { mutationFloor } = await import('./check-floor.mjs');
   const fixture = await floorFixture(
     strykerFixture,
@@ -986,17 +988,109 @@ test('CHECKS-008 the TypeScript floor reads the record and compares the moved fi
       base: at('src/a/one.ts', report('return true;\n', 1)),
       tip: at('src/b/one.ts', report('return true;\n', 1)),
     });
+    const printed = [];
+    t.mock.method(console, 'log', (line) => printed.push(line));
     await mutationFloor(fixture.state, runner);
+    const { directory, tipDirectory } = fixture.state;
     assert.deepEqual(
-      calls.map(({ files, label }) => [files, label]),
+      calls.map(({ directory, files, label }) => [directory, files, label]),
       [
-        [['src/a/one.ts'], 'base'],
-        [['src/b/one.ts'], 'tip'],
+        [directory, ['src/a/one.ts'], 'base'],
+        [tipDirectory, ['src/b/one.ts'], 'tip'],
+      ],
+    );
+    assert.ok(printed.includes('Mutation subject moved: src/a/one.ts -> src/b/one.ts'));
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test('CHECKS-008 the TypeScript floor mutates a new tip subject in the tip tree and fails on its survivor', async () => {
+  const { mutationFloor } = await import('./check-floor.mjs');
+  const fixture = await floorFixture(
+    strykerFixture,
+    (_git, directory) => writeFileSync(path.join(directory, 'src/new.ts'), 'return true;\n'),
+    'add new',
+  );
+  try {
+    const { runner, calls } = fakeRunner({
+      base: { files: {} },
+      tip: at('src/new.ts', report('return true;\n', 1)),
+    });
+    await assert.rejects(mutationFloor(fixture.state, runner), /mutation: 1 new findings/);
+    const { directory, tipDirectory } = fixture.state;
+    assert.deepEqual(
+      calls.map(({ directory, files, label }) => [directory, files, label]),
+      [
+        [directory, [], 'base'],
+        [tipDirectory, ['src/new.ts'], 'tip'],
       ],
     );
   } finally {
     await fixture.cleanup();
   }
+});
+
+test('CHECKS-008 a stale or unreadable record stops the TypeScript floor when no subject was selected', async () => {
+  const { mutationFloor } = await import('./check-floor.mjs');
+  const readme = (_git, directory) => writeFileSync(path.join(directory, 'README.md'), 'docs\n');
+  for (const [trailer, refusal] of [
+    [
+      'Mutation-Subject-Moved: src/never.ts -> src/new.ts',
+      /src\/never\.ts is not a missing base mutation subject[\s\S]*rewrite the message of the commit/,
+    ],
+    ['Mutation-Subject-Moved:\nCo-Authored-By: t <t@example.invalid>', /Unreadable/],
+  ]) {
+    const fixture = await floorFixture(strykerFixture, readme, `docs\n\n${trailer}`);
+    try {
+      const { runner, calls } = fakeRunner({});
+      await assert.rejects(mutationFloor(fixture.state, runner), refusal);
+      assert.deepEqual(calls, []);
+    } finally {
+      await fixture.cleanup();
+    }
+  }
+});
+
+// The TypeScript floor as the gate starts it (`floorProgram`): the stand-in
+// Stryker reports a survivor on each line holding SURVIVES.
+const programFixture = {
+  'stryker.config.mjs': "export default { mutate: ['src/**/*.ts'] };\n",
+  'src/keep.ts': 'export const keep = 1;\n',
+};
+
+test('CHECKS-008 the TypeScript floor program mutates the tip it runs in and fails on a new survivor', () => {
+  const result = floorProgram(
+    'check-floor.mjs',
+    programFixture,
+    (_git, directory) =>
+      writeFileSync(path.join(directory, 'src/new.ts'), "export const label = 'SURVIVES';\n"),
+    'add new',
+  );
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /mutation: 1 new findings/);
+  assert.deepEqual(result.runs, [{ tool: 'stryker', tree: result.tip, files: ['src/new.ts'] }]);
+});
+
+test('CHECKS-008 the TypeScript floor program accepts a recorded move and compares the base tree against the tip', () => {
+  const result = floorProgram(
+    'check-floor.mjs',
+    { ...programFixture, 'src/a/one.ts': "export const label = 'SURVIVES';\n" },
+    (git, directory) => {
+      mkdirSync(path.join(directory, 'src/b'));
+      git('mv', 'src/a/one.ts', 'src/b/one.ts');
+    },
+    'move one\n\nMutation-Subject-Moved: src/a/one.ts -> src/b/one.ts',
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Mutation subject moved: src\/a\/one\.ts -> src\/b\/one\.ts/);
+  assert.match(result.stdout, /mutation: no new findings \(1 base, 1 tip\)/);
+  const [base, tip] = result.runs;
+  assert.deepEqual(
+    [base.files, tip],
+    [['src/a/one.ts'], { tool: 'stryker', tree: result.tip, files: ['src/b/one.ts'] }],
+  );
+  assert.notEqual(base.tree, result.tip);
 });
 
 // moveRecords over a scratch repository whose commits after the base carry
@@ -1041,6 +1135,23 @@ test('CHECKS-008 a trailer with the key and no record is unreadable', async () =
   await assert.rejects(
     recordsFrom(['edit\n\nMutation-Subject-Moved:\nCo-Authored-By: t <t@example.invalid>']),
     /Unreadable Mutation-Subject-Moved record/,
+  );
+});
+
+test('CHECKS-008 every record refusal names the remedy, and an unrecorded deletion alone does not', async () => {
+  const { resolveMoves } = await import('./check-floor.mjs');
+  const remedy =
+    /A record cannot be withdrawn by a later commit: rewrite the message of the commit that carries it on the branch\./;
+  for (const records of [
+    [record(movedFrom, 'src/test-utils/Modal.tsx')],
+    [record(movedFrom, 'src/keep.ts')],
+    [record(movedFrom, movedTo), record('src/never.ts', 'src/other.ts')],
+    [record(movedFrom, movedTo), record(movedFrom, movedTo)],
+  ])
+    assert.throws(() => resolveMoves({ ...moveState, records }), remedy, JSON.stringify(records));
+  assert.throws(
+    () => resolveMoves({ ...moveState, records: [] }),
+    (error) => !remedy.test(error.message),
   );
 });
 
