@@ -31,6 +31,14 @@ test('mutant identity survives inserted lines and groups uncovered with survivor
   assert.deepEqual(badMutants(report('return true;\n', 1, 'Killed')), []);
 });
 
+test('mutant identity holds the trimmed containing line, so an edited context is a new finding', () => {
+  const base = badMutants(report('return true;\n', 1));
+  const edited = badMutants(report('return true || x;\n', 1));
+  assert.equal(JSON.parse(edited[0])[2], JSON.parse(base[0])[2]);
+  assert.notDeepEqual(edited, base);
+  assert.throws(() => compare(base, edited, 'test-floor'), /1 new findings/);
+});
+
 test('floor counts duplicate findings and rejects an additional occurrence', () => {
   assert.doesNotThrow(() => compare(['old', 'old'], ['old'], 'test-floor'));
   assert.throws(() => compare(['old'], ['old', 'old'], 'test-floor'), /1 new findings/);
@@ -889,8 +897,10 @@ test('CHECKS-008 a moved subject compares against its old baseline', async () =>
     { ...state, moves: new Map([[movedFrom, movedTo]]) },
     fakeRunner(reports).runner,
   );
-  // A survivor on a changed line of the moved file is still new.
-  reports.tip = at(movedTo, report('return  true;\n', 1));
+  // A survivor whose containing line changed in the moved file is still new,
+  // with the same span (columns 8 to 12 hold `true` on both lines).
+  reports.tip = at(movedTo, report('return true || x;\n', 1));
+  assert.equal(JSON.parse(badMutants(reports.tip)[0])[2], 'true');
   await assert.rejects(
     mutationCompare(
       { ...state, moves: new Map([[movedFrom, movedTo]]) },
