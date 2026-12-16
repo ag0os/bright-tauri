@@ -177,8 +177,9 @@ script header for this deliberately conservative rule's limits. Reports retain
 all evidence; there is no editable survivor baseline.
 
 Inconclusive findings (owner ruling B5, 2026-12-02). Static (module-level)
-mutants run the whole suite, so under load one can end `Timeout` at the base,
-which Stryker counts as detected, and `Survived` at the tip on identical code.
+mutants ran the whole suite until `ignoreStatic` (below), so under load one
+could end `Timeout` at the base, which Stryker counts as detected, and
+`Survived` at the tip on identical code. The rule applies to any base `Timeout`.
 A new finding whose base mutant ended `Timeout` (same identity apart from the
 outcome category, counted per occurrence) is therefore inconclusive. The floor
 reruns Stryker once at base and tip with the same configuration, mutating only
@@ -194,6 +195,31 @@ finding fails at once and skips the rerun. The rerun costs time only on a run
 that would otherwise be red; its verdicts are kept in
 `reports/checks/mutation-rerun-verdicts.json`, with `mutation-inconclusive.json`
 and the `mutation-rerun-base.json` and `mutation-rerun-tip.json` reports.
+
+**Owner exclusion in `stryker.config.mjs`.** One, by owner ruling of
+2026-12-16: `ignoreStatic: true`. A static mutant is one Stryker reaches only
+while a module loads (a module-level constant or table, a store's initial
+state or creator); without the switch each one reloads the modules and runs
+the whole suite. A hosted run reported 111 static mutants, 2% of the total,
+estimated at 47% of the test time. Stryker 10.1.1 marks a static mutant that no
+test covers at run time `Ignored` without running it; a static mutant that
+tests also cover at run time still runs, against those tests only. At 715ce5c,
+full selection has 5513 mutants, 111 of them static: 109 are now `Ignored`
+(before the switch 41 were killed, 65 timed out and 3 survived), and the 2 in
+`src/shared/utils/LRUCache.ts` still run and are killed. Cost: a wrong
+module-level constant or table is no longer caught by the mutation floor. The
+killed ones were the option tables in `CreateContainerModal.tsx` (10),
+`ContainerSettings.tsx` (10) and `Settings.tsx` (8), the store creators
+(2 each in five stores, 1 in `useSettingsStore.ts`) and the route registry in
+`routes.ts` (2); the timed-out ones were `routes.ts` (25), the stores' module-level
+state and options (30), `Settings.tsx` (9) and `useTheme.ts` (1). Ignored mutants stay
+findings, so the floor compares these as `Ignored` on both sides: an unchanged
+one is old, and a branch that adds a static mutant (a new module-level
+constant or table entry) reports a new `Ignored` finding. The pull request
+that set the switch fails its own floor: its base runs without it, so all 109
+are new `Ignored` findings at the tip (44 conclusive, and 65 whose base mutant
+timed out, not rerun). Measured locally on that run, full selection on both
+sides: base 1538 seconds without the switch, tip 816 seconds with it.
 
 `npm run mutation` remains a full local run. The weekly workflow runs the full
 main tree and uploads its JSON/HTML reports and `survivors.json` for 90 days.
@@ -440,9 +466,10 @@ fail-closed rule if the owner wants it.
 
 **Unrecorded proofs.** No hosted run of this gate revision exists yet, and
 GitHub's parsing of `.github/CODEOWNERS` is unverified beyond the local
-fixture. A real separate Rust test file, a real Stryker run producing Ignored,
-and a same-configuration Rust neutralisation run are also unrecorded; the
-gate's unit tests cover their logic.
+fixture. A real separate Rust test file and a same-configuration Rust
+neutralisation run are also unrecorded; the gate's unit tests cover their
+logic. A real Stryker run producing Ignored is recorded: the tip run of the
+pull request that set `ignoreStatic` (above).
 
 **Rust code without mutants.** The `macro_rules!` and `unsafe fn` rule above is
 a proposal. If the owner rejects it, both stay open residuals: new code inside
