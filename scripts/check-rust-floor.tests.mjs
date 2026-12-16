@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { floorFixture, floorProgram, isolateGit } from './check-fixtures.mjs';
 import { rustFindings } from './check-rust-floor.mjs';
+
+isolateGit();
 
 function report(line = 1, summary = 'MissedMutant') {
   return {
@@ -259,4 +264,259 @@ test('CHECKS-005 Rust mutation runs spawn cargo-mutants with a dedicated target 
   assert.equal(options.env.CARGO_PROFILE_DEV_DEBUG, '0');
   assert.equal(options.env.CARGO_PROFILE_TEST_DEBUG, '0');
   assert.equal(options.env.PATH, process.env.PATH);
+});
+
+test('CHECKS-008 an unrecorded missing Rust subject stops the floor', async () => {
+  const { resolveMoves } = await import('./check-floor.mjs');
+  assert.deepEqual(
+    resolveMoves({ base: ['src/a.rs'], tip: ['src/a.rs', 'src/b.rs'], language: 'rust' }),
+    new Map(),
+  );
+  assert.throws(
+    () => resolveMoves({ base: ['src/a.rs'], tip: ['src/b.rs'], language: 'rust' }),
+    /Removed or renamed Rust subjects require review: src\/a\.rs/,
+  );
+});
+
+test('CHECKS-008 the Rust floor accepts a recorded move and compares it against the old baseline', async () => {
+  const { remapFindings, resolveMoves } = await import('./check-floor.mjs');
+  const state = {
+    base: ['src/keep.rs', 'src/a.rs'],
+    tip: ['src/keep.rs', 'src/b.rs'],
+    language: 'rust',
+  };
+  const moved = { old: 'src-tauri/src/a.rs', new: 'src-tauri/src/b.rs' };
+  const moves = resolveMoves({ ...state, records: [moved] });
+  assert.deepEqual(moves, new Map([['src/a.rs', 'src/b.rs']]));
+  const base = rustFindings(report(), () => 'a + b\n');
+  const tipReport = report(2);
+  tipReport.outcomes[1].scenario.Mutant.file = 'src/b.rs';
+  const tip = rustFindings(tipReport, () => '// moved\na + b\n');
+  assert.notDeepEqual(base, tip);
+  assert.deepEqual(remapFindings(base, moves), tip);
+});
+
+test('CHECKS-008 the Rust floor rejects the same invalid records as the TypeScript floor', async () => {
+  const { resolveMoves } = await import('./check-floor.mjs');
+  const state = {
+    base: ['src/keep.rs', 'src/a.rs'],
+    tip: ['src/keep.rs', 'src/b.rs'],
+    language: 'rust',
+  };
+  const record = (from, to) => ({ old: `src-tauri/${from}`, new: `src-tauri/${to}` });
+  assert.throws(
+    () => resolveMoves({ ...state, records: [] }),
+    /Removed or renamed Rust subjects require review: src\/a\.rs[\s\S]*Mutation-Subject-Moved: <old path> -> <new path>/,
+  );
+  assert.throws(
+    () => resolveMoves({ ...state, records: [record('src/a.rs', 'tests/a.rs')] }),
+    /src-tauri\/tests\/a\.rs is not a tip Rust subject/,
+  );
+  assert.throws(
+    () => resolveMoves({ ...state, records: [{ old: 'src-tauri/src/a.rs', new: 'src/a.rs' }] }),
+    /src\/a\.rs is not a tip Rust subject/,
+  );
+  assert.throws(
+    () => resolveMoves({ ...state, records: [record('src/a.rs', 'src/keep.rs')] }),
+    /src-tauri\/src\/keep\.rs is already a base Rust subject/,
+  );
+  assert.throws(
+    () =>
+      resolveMoves({
+        ...state,
+        records: [record('src/a.rs', 'src/b.rs'), record('src/keep.rs', 'src/c.rs')],
+      }),
+    /src-tauri\/src\/keep\.rs is not a missing base Rust subject/,
+  );
+  assert.throws(
+    () =>
+      resolveMoves({
+        ...state,
+        records: [record('src/a.rs', 'src/b.rs'), record('src/a.rs', 'src/b.rs')],
+      }),
+    /more than one record/,
+  );
+});
+
+const rustFixture = {
+  'src-tauri/src/keep.rs': 'pub fn keep() {}\n',
+  'src-tauri/src/a.rs': 'pub fn sum(a: i32, b: i32) -> i32 {\n    a + b\n}\n',
+};
+const missed = (file) => JSON.stringify([file, 'sum', 'BinaryOperator', '-', '+', 'a + b']);
+function fakeMutate(findings) {
+  const calls = [];
+  const directories = [];
+  return {
+    calls,
+    directories,
+    mutate: (directory, subjects, label) => {
+      calls.push([subjects, label]);
+      directories.push([directory, label]);
+      return findings[label];
+    },
+  };
+}
+const version = () => 'cargo-mutants 27.1.0';
+
+test('CHECKS-008 the Rust floor stops on an unrecorded deletion that leaves no tip subject', async () => {
+  const { rustFloor } = await import('./check-rust-floor.mjs');
+  const fixture = await floorFixture(
+    rustFixture,
+    (git) => git('rm', '-q', 'src-tauri/src/a.rs'),
+    'delete a',
+  );
+  try {
+    const { mutate, calls } = fakeMutate({ base: [], tip: [] });
+    assert.throws(
+      () => rustFloor(fixture.state, mutate, version),
+      /Removed or renamed Rust subjects require review: src\/a\.rs/,
+    );
+    assert.deepEqual(calls, []);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test('CHECKS-008 the Rust floor reads the record and compares the moved file against its old baseline', async (t) => {
+  const { rustFloor } = await import('./check-rust-floor.mjs');
+  const fixture = await floorFixture(
+    rustFixture,
+    (git) => git('mv', 'src-tauri/src/a.rs', 'src-tauri/src/b.rs'),
+    'move a\n\nMutation-Subject-Moved: src-tauri/src/a.rs -> src-tauri/src/b.rs',
+  );
+  try {
+    const { mutate, calls, directories } = fakeMutate({
+      base: [missed('src/a.rs')],
+      tip: [missed('src/b.rs')],
+    });
+    const printed = [];
+    t.mock.method(console, 'log', (line) => printed.push(line));
+    rustFloor(fixture.state, mutate, version);
+    assert.deepEqual(calls, [
+      [['src/a.rs'], 'base'],
+      [['src/b.rs'], 'tip'],
+    ]);
+    assert.deepEqual(directories, [
+      [fixture.state.directory, 'base'],
+      [fixture.state.tipDirectory, 'tip'],
+    ]);
+    assert.ok(printed.includes('Rust subject moved: src/a.rs -> src/b.rs'));
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+const addNew = (_git, directory) =>
+  writeFileSync(path.join(directory, 'src-tauri/src/new.rs'), 'pub fn f() {}\n');
+
+test('CHECKS-008 the Rust floor mutates a new tip subject in the tip tree and fails on its missed mutant', async () => {
+  const { rustFloor } = await import('./check-rust-floor.mjs');
+  const fixture = await floorFixture(rustFixture, addNew, 'add new');
+  try {
+    const { mutate, calls, directories } = fakeMutate({ base: [], tip: [missed('src/new.rs')] });
+    assert.throws(() => rustFloor(fixture.state, mutate, version), /rust-mutation: 1 new findings/);
+    assert.deepEqual(calls, [
+      [[], 'base'],
+      [['src/new.rs'], 'tip'],
+    ]);
+    assert.deepEqual(directories, [
+      [fixture.state.directory, 'base'],
+      [fixture.state.tipDirectory, 'tip'],
+    ]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test('CHECKS-008 the Rust floor refuses any cargo-mutants but 27.1.0 before a run', async () => {
+  const { rustFloor } = await import('./check-rust-floor.mjs');
+  const fixture = await floorFixture(rustFixture, addNew, 'add new');
+  try {
+    for (const other of ['27.1.1', '27.2.0', '28.1.0', '26.1.0']) {
+      const { mutate, calls } = fakeMutate({ base: [], tip: [] });
+      assert.throws(
+        () => rustFloor(fixture.state, mutate, () => `cargo-mutants ${other}`),
+        /Install cargo-mutants 27\.1\.0/,
+        other,
+      );
+      assert.deepEqual(calls, [], other);
+    }
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test('CHECKS-008 a stale or unreadable record stops the Rust floor when no subject was selected', async () => {
+  const { rustFloor } = await import('./check-rust-floor.mjs');
+  const readme = (_git, directory) => writeFileSync(path.join(directory, 'README.md'), 'docs\n');
+  for (const [trailer, refusal] of [
+    [
+      'Mutation-Subject-Moved: src-tauri/src/never.rs -> src-tauri/src/new.rs',
+      /src-tauri\/src\/never\.rs is not a missing base Rust subject[\s\S]*rewrite the message of the commit/,
+    ],
+    ['Mutation-Subject-Moved:\nCo-Authored-By: t <t@example.invalid>', /Unreadable/],
+  ]) {
+    const fixture = await floorFixture(rustFixture, readme, `docs\n\n${trailer}`);
+    try {
+      const { mutate, calls } = fakeMutate({});
+      assert.throws(() => rustFloor(fixture.state, mutate, version), refusal);
+      assert.deepEqual(calls, []);
+    } finally {
+      await fixture.cleanup();
+    }
+  }
+});
+
+// The Rust floor as the gate starts it (`floorProgram`): the stand-in
+// cargo-mutants reports a missed mutant on each line holding SURVIVES.
+const programFixture = { 'src-tauri/src/keep.rs': 'pub fn keep() {}\n' };
+const addMarked = (_git, directory) =>
+  writeFileSync(path.join(directory, 'src-tauri/src/new.rs'), 'fn f() { SURVIVES }\n');
+
+test('CHECKS-008 the Rust floor program mutates the tip it runs in and fails on a new missed mutant', () => {
+  const result = floorProgram('check-rust-floor.mjs', programFixture, addMarked, 'add new');
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /rust-mutation: 1 new findings/);
+  assert.deepEqual(result.runs, [{ tool: 'cargo', tree: result.tip, files: ['src/new.rs'] }]);
+});
+
+test('CHECKS-008 the Rust floor program asks the installed cargo-mutants for its version', () => {
+  const result = floorProgram('check-rust-floor.mjs', programFixture, addNew, 'add new', {
+    cargoVersion: '27.1.1',
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Install cargo-mutants 27\.1\.0/);
+  assert.deepEqual(result.runs, []);
+});
+
+test('CHECKS-008 the Rust floor program accepts a recorded move and compares the base tree against the tip', () => {
+  const result = floorProgram(
+    'check-rust-floor.mjs',
+    { ...programFixture, 'src-tauri/src/a.rs': 'fn f() { SURVIVES }\n' },
+    (git) => git('mv', 'src-tauri/src/a.rs', 'src-tauri/src/b.rs'),
+    'move a\n\nMutation-Subject-Moved: src-tauri/src/a.rs -> src-tauri/src/b.rs',
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Rust subject moved: src\/a\.rs -> src\/b\.rs/);
+  assert.match(result.stdout, /rust-mutation: no new findings \(1 base, 1 tip\)/);
+  const [base, tip] = result.runs;
+  assert.deepEqual(
+    [base.files, tip],
+    [['src/a.rs'], { tool: 'cargo', tree: result.tip, files: ['src/b.rs'] }],
+  );
+  assert.notEqual(base.tree, result.tip);
+});
+
+test('CHECKS-008 a Rust record whose new path lies outside src-tauri/ is refused', async () => {
+  const { resolveMoves } = await import('./check-floor.mjs');
+  assert.throws(
+    () =>
+      resolveMoves({
+        base: ['src/a.rs'],
+        tip: ['src/b.rs'],
+        records: [{ old: 'src-tauri/src/a.rs', new: 'elsewhere/src/b.rs' }],
+        language: 'rust',
+      }),
+    /elsewhere\/src\/b\.rs is not a tip Rust subject/,
+  );
 });

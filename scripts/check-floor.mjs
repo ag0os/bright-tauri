@@ -7,7 +7,8 @@
  * Editing its context can conservatively report old debt as new. Identical
  * duplicate expressions on identical lines are indistinguishable: one repaired
  * duplicate can mask one newly surviving duplicate. Counts limit, not eliminate,
- * that false negative. Renames/removals of selected subjects fail closed.
+ * that false negative. Renames/removals of selected subjects fail closed unless
+ * the branch records the move (`resolveMoves`).
  * Reports and subject manifests are retained under reports/checks for inspection.
  */
 import { spawnSync } from 'node:child_process';
@@ -191,8 +192,23 @@ async function strykerRun(directory, selected, label) {
 // configuration, and a finding fails only if it reproduces under the same
 // identity. Any other new finding fails at once without a rerun. A rerun that
 // cannot run, times out again at base, or lacks the mutant fails closed.
-export async function mutationCompare({ baseDirectory, tipDirectory, base, tip }, runner) {
-  const baseReport = await runner(baseDirectory, base, 'base');
+// `moves` maps a recorded old path onto its new one (`resolveMoves`): base runs
+// mutate the old path, and their reports are read under the new path.
+export async function mutationCompare(
+  { baseDirectory, tipDirectory, base, tip, moves = new Map() },
+  runner,
+) {
+  const back = new Map([...moves].map(([from, to]) => [to, from]));
+  const baseRun = async (files, label) =>
+    remapReport(
+      await runner(
+        baseDirectory,
+        files.map((file) => back.get(file) ?? file),
+        label,
+      ),
+      moves,
+    );
+  const baseReport = await baseRun(base, 'base');
   const tipReport = await runner(tipDirectory, tip, 'tip');
   const baseBad = badMutants(baseReport);
   const tipBad = badMutants(tipReport);
@@ -220,7 +236,7 @@ export async function mutationCompare({ baseDirectory, tipDirectory, base, tip }
     `mutation: ${inconclusive.length} inconclusive findings (base Timeout); rerunning ${files.join(', ')}`,
   );
   const start = performance.now();
-  const rerunBase = await runner(baseDirectory, files, 'rerun-base');
+  const rerunBase = await baseRun(files, 'rerun-base');
   const rerunTip = await runner(tipDirectory, files, 'rerun-tip');
   console.log(`Mutation rerun: ${((performance.now() - start) / 1000).toFixed(2)}s`);
   const verdicts = rerunVerdicts(inconclusive, rerunBase, rerunTip);
@@ -481,7 +497,93 @@ export async function selectMutationSubjects(state) {
   };
 }
 
-async function mutationFloor(state) {
+// A move is recorded on the branch as a commit trailer, one per moved file:
+//   Mutation-Subject-Moved: <old path> -> <new path>
+// Paths are repository-relative. Git parses the trailer block, so a line in the
+// body is prose, not a record. A record cannot be withdrawn by a later commit.
+const moveTrailer = 'Mutation-Subject-Moved';
+const withdraw =
+  'A record cannot be withdrawn by a later commit: rewrite the message of the commit that carries it on the branch.';
+// `text` is git's trailer output, one `<key>: <value>` per line. A trailer with
+// the key and no `<old> -> <new>` value, an empty one included, is unreadable.
+export function parseMoves(text) {
+  return text
+    .split('\n')
+    .filter((line) => line.trim())
+    .map((line) => {
+      const match = /^(\S+) -> (\S+)$/.exec(line.slice(line.indexOf(':') + 1).trim());
+      if (!match) throw new Error(`Unreadable ${moveTrailer} record: ${line.trim()}\n${withdraw}`);
+      return { old: match[1], new: match[2] };
+    });
+}
+export function moveRecords(base, cwd = root) {
+  return parseMoves(
+    run('git', ['log', `--format=%(trailers:key=${moveTrailer},unfold)`, `${base}..HEAD`], cwd),
+  );
+}
+
+// A selected base subject missing at the tip stops the floor before any run,
+// unless one of this floor's records moves it: the old path is a missing base
+// subject, the new path a tip subject that is not a base subject, and no path
+// is named by two records. Records whose old path is under src-tauri/ belong
+// to the Rust floor, every other record to the TypeScript floor, so each record
+// is checked by one floor. Returns old -> new in the floor's own paths.
+export function resolveMoves({ base, tip, records = [], language }) {
+  const rust = language === 'rust';
+  const kind = rust ? 'Rust' : 'mutation';
+  const prefix = rust ? 'src-tauri/' : '';
+  const local = (file) => (file.startsWith(prefix) ? file.slice(prefix.length) : null);
+  const missing = base.filter((file) => !tip.includes(file));
+  const own = records.filter((entry) => entry.old.startsWith('src-tauri/') === rust);
+  const problems = [];
+  const moves = new Map();
+  const named = (side) => own.map((entry) => entry[side]);
+  for (const entry of own) {
+    const from = local(entry.old);
+    const to = local(entry.new);
+    const line = `${entry.old} -> ${entry.new}`;
+    if (named('old').filter((file) => file === entry.old).length > 1)
+      problems.push(`${line}: ${entry.old} is named by more than one record`);
+    else if (named('new').filter((file) => file === entry.new).length > 1)
+      problems.push(`${line}: ${entry.new} is named by more than one record`);
+    else if (!missing.includes(from))
+      problems.push(`${line}: ${entry.old} is not a missing base ${kind} subject`);
+    else if (!tip.includes(to)) problems.push(`${line}: ${entry.new} is not a tip ${kind} subject`);
+    else if (base.includes(to))
+      problems.push(`${line}: ${entry.new} is already a base ${kind} subject`);
+    else moves.set(from, to);
+  }
+  if (problems.length) problems.push(withdraw);
+  const unrecorded = missing.filter((file) => !own.some((entry) => local(entry.old) === file));
+  if (unrecorded.length)
+    problems.unshift(
+      `Removed or renamed ${kind} subjects require review: ${unrecorded.join(', ')}. ` +
+        `A move is recorded with a commit trailer on the branch, one per file: ` +
+        `${moveTrailer}: <old path> -> <new path>`,
+    );
+  // Two identical records give the same refusal twice; print it once.
+  if (problems.length) throw new Error([...new Set(problems)].join('\n'));
+  return moves;
+}
+// Base findings and reports carry the old path; compare them under the new one.
+export function remapFindings(findings, moves) {
+  return findings.map((finding) => {
+    const parts = JSON.parse(finding);
+    return moves.has(parts[0]) ? JSON.stringify([moves.get(parts[0]), ...parts.slice(1)]) : finding;
+  });
+}
+function remapReport(report, moves) {
+  return {
+    ...report,
+    files: Object.fromEntries(
+      Object.entries(report.files).map(([file, entry]) => [moves.get(file) ?? file, entry]),
+    ),
+  };
+}
+
+// `runner` is the Stryker seam for the gate tests; the gate uses strykerRun.
+export async function mutationFloor(state, runner = strykerRun) {
+  const tipDirectory = state.tipDirectory ?? root;
   assertSelectablePaths(state.changed);
   assertNoSourceSuppressions(state, 'typescript');
   const { full, base, tip } = await selectMutationSubjects(state);
@@ -489,13 +591,14 @@ async function mutationFloor(state) {
   console.log(
     `Mutation subjects base (${base.length}):\n${base.join('\n')}\nMutation subjects tip (${tip.length}):\n${tip.join('\n')}`,
   );
-  const missing = base.filter((file) => !tip.includes(file));
-  if (missing.length)
-    throw new Error(`Removed or renamed mutation subjects require review: ${missing.join(', ')}`);
-  await mutationCompare(
-    { baseDirectory: state.directory, tipDirectory: root, base, tip },
-    strykerRun,
-  );
+  const moves = resolveMoves({
+    base,
+    tip,
+    records: moveRecords(state.base, tipDirectory),
+    language: 'typescript',
+  });
+  for (const [from, to] of moves) console.log(`Mutation subject moved: ${from} -> ${to}`);
+  await mutationCompare({ baseDirectory: state.directory, tipDirectory, base, tip, moves }, runner);
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   let state;
