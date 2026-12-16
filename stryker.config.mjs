@@ -4,6 +4,8 @@ export default {
   // Collect coverage from all tests, even when a subject has no importers.
   vitest: { configFile: 'vitest.config.ts', related: false },
   coverageAnalysis: 'perTest',
+  // Static mutants rerun the whole suite (owner ruling 2026-12-16, docs/checks.md).
+  ignoreStatic: true,
   // Bound memory usage when each worker loads React, jsdom, and the icon library.
   concurrency: 4,
   mutate: [
