@@ -2,7 +2,21 @@
 
 `npm run ci` runs type checking, lint, frontend tests, Rust tests, gate regression
 tests, health floors, Rust mutation, TypeScript mutation, and generated binding
-drift checking, in that order. Floors are invoked by script path, not package
+drift checking, in that order. Type checking, lint, the test suites and the
+gate regression tests stop at the first failure: the floors would compare a
+tree that does not build or pass its tests, and `cargo test` regenerates the
+types the drift check reads. The health floor, the Rust floor, the TypeScript
+floor and the drift check then each run even when an earlier one failed, so a
+red Rust floor no longer hides the TypeScript floor or the drift check; each
+failure (a step that ends with any result but 0, or throws) is named with its
+exit status or error as it happens and again in a closing line, and the exit
+is non-zero if any failed (owner ruling 2026-12-15, CHECKS-009). A gated step
+that returns anything but 0 ends the run non-zero: with its status when that
+is an integer from 1 to 255, and with 1 otherwise, since a process exits with
+its status modulo 256 and 256 would end it green.
+`scripts/ci.mjs` has no main-module guard, so its steps run whatever path node
+is started with (a symlinked one included); the steps and their runner live in
+`scripts/check-ci-steps.mjs`. Floors are invoked by script path, not package
 script indirection. `BASE` selects the reference for `git merge-base`
 (default `origin/main`). Fetch that reference and enough history first. Local
 checks include tracked working edits and untracked files, not only HEAD.
@@ -58,7 +72,87 @@ A file only Storybook loads, such as
 Package manifests and other floor scripts do not trigger full TypeScript runs. Base
 and tip subjects are written to `reports/checks/mutation-subjects.json` and
 printed before execution. Removed or renamed subjects fail closed and require
-an explicit review rather than silently losing their old obligations.
+an explicit review rather than silently losing their old obligations. The one
+exception is a move the branch records, below.
+
+**Moved subjects (owner ruling 2026-12-15, CHECKS-008).** A subject that moves
+is recorded on the branch with a git trailer in a commit between the merge
+base and HEAD, one line per moved file, with repository-relative paths:
+
+```
+refine: move CreateStoryModal into shared components
+
+Mutation-Subject-Moved: src/features/stories/components/CreateStoryModal.tsx -> src/shared/components/CreateStoryModal.tsx
+Co-Authored-By: ...
+```
+
+The trailer must be in the message's last paragraph, the trailer block, as git
+parses it (`git log --format='%(trailers:key=Mutation-Subject-Moved,unfold)'`,
+so a value folded onto a second line is read whole); the same words in the
+body are prose and record nothing. An empty commit (`git commit --allow-empty`)
+can carry it. The record must be committed; the move need not be: records come
+from commits and subjects from the working tree, so a local run accepts a
+committed record for a move still in the working tree, and a record left
+uncommitted records nothing. Records whose old path is
+under `src-tauri/` belong to the Rust floor, every other record to the
+TypeScript floor, so each record is checked by one floor. A floor accepts a
+missing base subject only when one of its records names it and all of these
+hold: the old path is a selected base subject missing at the tip; the new path
+is a selected tip subject; the new path is not a base subject (an existing
+subject cannot absorb a deleted file); no path is named by two records. A
+record that matches no missing subject fails, and so does an unreadable one: a
+trailer with the key and no `<old path> -> <new path>` value, an empty value
+or the hint's own placeholder text included. A refusal two identical records
+share is printed once.
+The floor then reads the base side's mutants at the old path under the new
+path: unchanged survivors stay old debt; a survivor whose span, replacement or
+trimmed containing line changed is new, as with any edit. Re-indenting a mutant
+that lies on one line does not make it new, because only the outer whitespace
+of its containing lines is trimmed; a mutant spanning several lines keeps the
+inner lines' indentation in its span and lines, so re-indenting it does. A TypeScript rerun of a moved file
+(CHECKS-006) mutates the old path at base. A missing subject without a record
+(a deletion) stops as before, and the message says how to record a move.
+
+**What the record proves, and what it does not (a known limit of the rule).**
+The conditions refuse a truthful record of code leaving the floor: a record
+whose new path is not a tip subject, such as `src/a/one.ts ->
+src/test-utils/one.ts`, fails. They look only at the two paths a record names,
+so they do not catch a false record that names an unrelated new subject. With
+one, a deletion passes both floors without the owner's review; the new file's
+survivors that are identical to the deleted file's (same mutator or function
+and genre, span, replacement and trimmed containing line, counted per
+occurrence) count as old debt; and code moved to a path the floor does not
+mutate (`src/test-utils/`, `src/test/`, `src/types/`, a `*.stories.*`, `*.test.*`
+or `*.spec.*` name, a `*.d.ts`, or for Rust anything outside `src-tauri/src/`)
+can stay in the app while its old path is recorded as moved to the unrelated
+file. What limits it: the record is a commit trailer the pull request's
+reviewer reads, and the floor prints `Mutation subject moved: <old> -> <new>`
+(`Rust subject moved: ...` for the Rust floor) for every accepted record. The
+gate has no check against a false record; that is the owner's decision.
+
+**A record cannot be withdrawn by a later commit.** Every commit between the
+merge base and HEAD is read, so these each fail: a recorded move that a later
+commit reverts (the old path is no longer missing); a file moved twice with a
+record for each step (`a -> b` then `b -> c`); a trailer block holding the
+gate's own placeholder text (unreadable, and it stops both floors whether or
+not a subject moved); the same record repeated in two commits. The remedy is to
+rewrite the message of the commit that carries the record on the branch
+(`git rebase -i` or `git commit --amend`) and force-push; the refusal says so.
+A branch stacked on a parent that carried a record still carries the parent's
+original commit after the parent is squash-merged. Where the merge base is
+main's tip, the record's old path is no longer a base subject and the floor
+stops on it ("not a missing base mutation subject"): in the hosted pull request
+run, which checks out the merge of main and the branch, and in a local run
+after main is merged in. A local run before that still uses the old fork point,
+where the record matches, and passes. A plain `git rebase main` clears it, since
+git drops the parent's commit as already upstream; rewriting the parent
+commit's message clears it too, but done before main is merged in it makes
+that local run stop the move as unrecorded.
+Two moves cannot be recorded at all: a move that leaves a file at the old path
+(for example a re-export stub), since nothing is missing and a record fails as
+"not a missing base mutation subject", after which the moved code's old
+survivors count as new at the new path; and a file split in two, since a path
+may be named by one record only.
 
 Both runs are fresh, without incremental reuse. Survived and NoCoverage mutants
 share a bad-outcome category. Runtime errors are compared in a separate category,
@@ -164,9 +258,31 @@ Both trees
 are inspected, so deleting a separate test still selects its subjects. Embedded
 tests select their containing source through the ordinary changed-file rule.
 There is no Rust import resolver installed; separate test selection is broader
-than TypeScript. Removed or renamed files fail closed. Both Rust runs explicitly
+than TypeScript. Removed or renamed files fail closed unless the branch records
+the move, under the same rule as the TypeScript floor (paths in the trailer
+start with `src-tauri/`). Both Rust runs explicitly
 use the tip owned `src-tauri/.cargo/mutants.toml`, preventing differing exclusions
 from hiding base findings.
+
+**Owner exclusions in `src-tauri/.cargo/mutants.toml`.** One, by owner ruling
+of 2026-12-15: the whole-function mutant `replace run with ()` on
+`src/lib.rs`, through
+`exclude_re = ['^src/lib\.rs:[0-9]+:[0-9]+: replace run with \(\)$']`.
+`run()` starts the Tauri event loop and never returns, so no test calls it
+(only `src/main.rs` does), and the mutant is missed on main and on every
+branch. Its identity carries the whole body, so every new
+command or plugin reported it as a new finding. cargo-mutants 27.1.0 matches
+`exclude_re` against the name with line and column. The expression matches a
+listed name, not a declaration: it reaches any function cargo-mutants lists as
+plain `run` in `src/lib.rs`, which includes a `fn run()` declared inside a
+`const` or `static` initializer there, and a second top-level `run` under
+another `cfg`. None exists today. `main`, `run_migrations`, methods (listed as
+`Type::run`) and functions nested in another function or in a module stay
+mutated.
+`cargo +1.99.0 mutants --list --config .cargo/mutants.toml` in `src-tauri`
+listed 189 mutants before the line and 188 after, the only one removed being
+`src/lib.rs:11:5: replace run with ()`.
+
 There is no in-place mutation. Serial scratch runs share a dedicated build
 target cache at `src-tauri/target/check-mutants`, including across base and
 tip; they do not reuse test outcomes. Mutation builds set
@@ -179,7 +295,7 @@ about 33 seconds per binary, so the baseline's two test binaries exceeded its
 60-second test timeout on every run. Without debuginfo no object files are
 kept, and test outcomes do not change. Timeouts still fail closed. Avoid
 concurrent Cargo or gate runs against that target. Only the Rust mutation
-floor moved: `cargo test` in `scripts/ci.mjs` and clippy in `lint:rust` still
+floor moved: `cargo test` in `scripts/check-ci-steps.mjs` and clippy in `lint:rust` still
 build into `src-tauri/target/debug` with debuginfo, so on macOS that directory
 still gains object files on each Rust source change (per change, not per
 mutant). Deleting `src-tauri/target/debug` reclaims what earlier gate revisions
@@ -195,14 +311,18 @@ Cargo uses locked dependency resolution and may fetch missing crates. Set
 CI pins the toolchain and tool; reports and subject lists are uploaded with the
 other gate evidence. Timing on macOS is evidence about this machine, not a
 measurement of the Linux CI runner. The single required workflow job has a
-150-minute timeout, including setup. The earlier hosted checks step measured
+240-minute timeout, including setup. The earlier hosted checks step measured
 56 minutes; adding the owned Rust configuration now also triggers full Rust
 selection. Measured locally with the dedicated debuginfo-free target, full Rust
 selection took 424 seconds for the base run (including a cold dependency build)
 and 395 seconds for the tip run (about 14 minutes together). At 738bc93, with
 the shared target, it took 1283 and 1447 seconds, and the whole local
-`npm run ci` about 75 minutes. The larger timeout provides
-headroom for that additional work; the combined hosted runtime is unmeasured. Its Cargo cache key and restore prefix include Rust 1.99.0.
+`npm run ci` about 75 minutes. The timeout was 150 minutes until a hosted run with full selection on both
+floors was cancelled at that limit (2026-12-16, on the pull request that changed
+the gate scripts and the Rust mutation configuration together): setup 2.5
+minutes, the Rust floor 1141 and 1071 seconds, the TypeScript floor's base run
+4116 seconds and its tip run cut short, so about 180 minutes in all. 240 leaves
+room for that and for a CHECKS-006 rerun. Its Cargo cache key and restore prefix include Rust 1.99.0.
 The ten-minute typical-change budget and broader full-run costs remain distinct.
 Pushes to main compare HEAD with origin/main and normally select no changes;
 PR jobs compare with the fetched merge base. Local results depend on the last fetch.
@@ -235,8 +355,41 @@ Package and Vitest configuration ownership remains an open decision.
 Open policies retained from the initial gate: one job without a matrix; Rust
 manifest full triggers and fail-closed timeouts; context-sensitive identities,
 duplicate limits and nondeterministic mutation outcomes other than base
-timeouts (rerun once, above); removed/renamed subjects requiring review;
-package/Vitest ownership. No other retry and no removal allowlist is added.
+timeouts (rerun once, above); removed subjects requiring review;
+package/Vitest ownership. No other retry is added. Moves are accepted only
+through the branch-scoped trailer above, validated by the gate, and there is
+no removal allowlist: a deletion without a record stops for the owner's
+review, and a false record can pass one without it (the known limit above).
+
+## Check records
+
+Each check added on 2026-12-15, with the conforming case it accepts and the
+named violation it rejects (proofs in `docs/contracts/checks.md`):
+
+- **Moved subject (CHECKS-008).** Accepts: `src/features/a/Modal.tsx`, missing
+  at the tip, recorded as moved to the new tip subject `src/shared/Modal.tsx`;
+  its unchanged survivor compares as old debt. Rejects, each by name: an
+  unrecorded missing subject ("require review"); a new path outside the tip
+  subjects ("is not a tip mutation subject"); a new path that is a base subject
+  ("is already a base mutation subject"); a record whose old path is not a
+  missing base subject ("is not a missing base mutation subject"); a path named
+  by two records ("is named by more than one record"); a malformed or empty
+  trailer, or the hint's placeholder text ("Unreadable Mutation-Subject-Moved
+  record"). The Rust floor gives the same answers with "Rust subject", and also
+  refuses a new path outside `src-tauri/`. Every record refusal ends with how to
+  remove a record (rewrite the commit message on the branch).
+- **Every floor runs (CHECKS-009).** Accepts: all steps green, exit zero.
+  Rejects: a failing floor (any result but 0, a kill by a signal, a command
+  that cannot start, or a throw), with the later floors and the drift check
+  still run, the failure named with its status or error ("ci: <step> failed
+  (exit <n>)" or "(threw: <message>)", plus "; the remaining checks still run"
+  unless it is the last) and again in "ci: <n> failed: <steps>", and exit 1; a
+  failing build or test step stops before the floors with that step's status
+  when it is an integer from 1 to 255, or 1 otherwise.
+- **The `run` exclusion.** Accepts: `src/lib.rs:<line>:<col>: replace run with ()`
+  is not listed (and would not be for any other function listed as plain `run`
+  in `src/lib.rs`, of which there is none). Rejects (keeps listed): `replace main with ()` in `src/main.rs`
+  and every `run_migrations` mutant, as the `--list` diff shows.
 
 ## Open items
 
@@ -264,8 +417,17 @@ on main first as its own small PR.
 tree: `LRUCache.test.ts` must select exactly `src/shared/utils/LRUCache.ts`, and
 `src-tauri/src/models/story.rs` must not be a full Rust trigger. Renaming
 either file fails the gate tests loudly and needs an owner edit to
-`scripts/check-*`. Isolating them needs the module-level `root` threaded
-through `rustFull` and the subject listing.
+`scripts/check-*`. `rustFull` and the floors' entry functions take the tip
+directory from the state (the move tests use it), except the suppression
+scan's `git diff`, which runs in the process's working directory: a fixture
+that edits a file the base already has needs the floor started as a program
+in the fixture, as the entry tests do (`floorProgram` in
+`scripts/check-fixtures.mjs`). The two tests could move to fixtures; they still
+read the live tree. The gate tests' fixture repositories, and the floors they
+start, drop the caller's `GIT_*` variables and its global and system git
+configuration (`isolateGit`), so an exported `GIT_DIR` or `GIT_WORK_TREE`,
+commit signing, hooks, an init template or `status.showUntrackedFiles` neither
+redirect nor fail them.
 
 **Closure size for broad tests.** A test-only edit selects its whole import
 closure. `src/App.test.tsx` reaches 54 of 64 subjects, close to a full run; the
