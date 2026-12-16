@@ -72,6 +72,14 @@ Reason: a static mutant can end `Timeout` at the base under load, which counts a
 Kind: functional
 Proof: Gate regression tests CHECKS-006 in `scripts/check-floor.tests.mjs`. A new finding whose base mutant ended `Timeout` is rerun once at base and tip, mutating only its file with the same configuration; it passes when the rerun base no longer detects it, fails when it reproduces (any bad outcome at the rerun tip against a detected rerun base), and fails closed when the rerun errors, times out again at base or lacks the mutant. Any other new finding fails without a rerun. Recorded live rerun on PR A's retained reports in b5-report.md for add-checks.
 
+### CHECKS-007 CI proves the native app still builds
+
+Every pull request and every push to `main` runs `npm run tauri build -- --bundles deb -- --locked` on `ubuntu-latest`, in the `build` job of `.github/workflows/lint.yml`, beside the `lint` job, and then checks that a non-empty `.deb` was produced; a failing frontend build, release Rust build or Linux packaging, or a missing package, fails that job. The bundle directory is cleared before each build, so a cached package cannot pass the check.
+
+Reason: `npm run ci` runs debug tests and type checks but never a release build or a bundle, so a change could pass every gate and still not produce an app. Owner ruling, 2026-11-11: "`npm run tauri build` succeeding as a check" (M1, Q7 c: a separate parallel job, `--bundles deb`).
+Kind: functional
+Proof: Recorded PR evidence on the pull request that added it: the `build` job's green run on `ubuntu-latest`. Supporting only: a local macOS run of the same build with `--bundles app`, green on the intact tree and red with a `compile_error!` probe in `src-tauri/src/lib.rs` (a Rust release-build failure; the Linux bundle and the package check are proven only by the CI run).
+
 ### CHECKS-008 A moved mutation subject compares against its old baseline only when the branch records the move
 
 Reason: the path is part of both floors' identities, and the removed-subject stop cannot tell a move from a deletion or from code leaving the floor, so a forced move (a structure rule moved `CreateStoryModal.tsx`) either stopped the floor before any run or, with the stop lifted, counted the file's old debt as new. A truthful record of a move the gate validates keeps the moved code in the floor and its old debt old, and a truthful record of code leaving the floor is refused. A false record naming an unrelated new subject is not caught: it lets a deletion pass without review, counts the new file's identical survivors as old, and lets code moved to an unmutated path stay in the app; its limits are the commit trailer the reviewer reads and the floor's `Mutation subject moved:` line. Owner ruling 2026-12-15; the trailer, its rules and this limit are in `docs/checks.md`, "Moved subjects".
