@@ -157,7 +157,8 @@ may be named by one record only.
 Both runs are fresh, without incremental reuse. Survived and NoCoverage mutants
 share a bad-outcome category. Runtime errors are compared in a separate category,
 so existing runner failures do not masquerade as killed mutants or hide new survivors.
-Ignored mutants are also findings, in a separate category. New source directives
+Ignored mutants are also findings, in a separate category, except the ones Stryker
+ignored as static (below). New source directives
 containing `Stryker disable` or `mutants::skip` (including spaced and multiline
 Rust paths, inter-token comments and cfg_attr forms) fail before mutation, even in tests or files with
 zero mutants. The Rust scan reads U+0085, U+200E and U+200F as spaces, as
@@ -212,14 +213,42 @@ killed ones were the option tables in `CreateContainerModal.tsx` (10),
 `ContainerSettings.tsx` (10) and `Settings.tsx` (8), the store creators
 (2 each in five stores, 1 in `useSettingsStore.ts`) and the route registry in
 `routes.ts` (2); the timed-out ones were `routes.ts` (25), the stores' module-level
-state and options (30), `Settings.tsx` (9) and `useTheme.ts` (1). Ignored mutants stay
-findings, so the floor compares these as `Ignored` on both sides: an unchanged
-one is old, and a branch that adds a static mutant (a new module-level
-constant or table entry) reports a new `Ignored` finding. The pull request
-that set the switch fails its own floor: its base runs without it, so all 109
-are new `Ignored` findings at the tip (44 conclusive, and 65 whose base mutant
-timed out, not rerun). Measured locally on that run, full selection on both
-sides: base 1538 seconds without the switch, tip 816 seconds with it.
+state and options (30), `Settings.tsx` (9) and `useTheme.ts` (1).
+Measured locally, full selection on both sides: base 1538 seconds without the
+switch, tip 816 seconds with it.
+
+Statically ignored mutants are not findings (owner ruling 2026-12-17). The
+floor leaves a mutant out at base, tip and rerun when its status is `Ignored`,
+its `static` is true and its reason is exactly Stryker 10.1.1's
+`Static mutant (and "ignoreStatic" was enabled)`. So a branch can add a static
+mutant, or move code to module level, without a finding. A mutant ignored for
+any other reason, or for none, is still a finding, and so is a static mutant
+that still runs and survives. If a later Stryker words the reason differently,
+static mutants count as `Ignored` findings again: a branch that adds one goes
+red, and none passes unseen.
+
+**Assessing the static mutants.** The same ruling has them assessed from time to
+time, and the ones worth fixing get their own work. On a clean checkout of
+`main`, after `npm ci` and with no other mutation run on the machine:
+
+```
+node scripts/static-mutants.mjs
+```
+
+It runs the owned configuration with `ignoreStatic` off on every subject and
+prints the static mutants by file and status, then each one not killed with its
+line and replacement; the full report is `reports/mutation/static.json`. It
+took 24 minutes locally. It is a report, not a gate: nothing runs it on a
+schedule, and it exits zero whatever survives. File arguments narrow it, for
+example `node scripts/static-mutants.mjs src/shared/hooks/useTheme.ts` (about a
+minute).
+
+A static `Timeout` is not proof of detection: the two full runs so far disagree
+on the same 111 mutants. The run counted above had 43 killed, 65 timed out and 3
+survived, the hybrids included; the first run of this command, 2026-12-17 on
+the same sources, had 59 killed, 8 timed out and 44 survived, 25 of those in
+`routes.ts`. Of the 65 timeouts, 41 survived and 16 were killed the second time.
+Assess a `Timeout` again with its file alone before counting it as detected.
 
 `npm run mutation` remains a full local run. The weekly workflow runs the full
 main tree and uploads its JSON/HTML reports and `survivors.json` for 90 days.
