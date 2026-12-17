@@ -78,6 +78,8 @@ test('CHECKS-002 ignored mutants are findings unless Stryker ignored them as sta
     { static: true, statusReason: 'Ignored by owner' },
     { static: true, statusReason: 'Ignored because of static mutant' },
     { static: true, statusReason: `${staticReason}, not really` },
+    { static: true, statusReason: staticReason.toLowerCase() },
+    { static: 1, statusReason: staticReason },
     { static: false, statusReason: staticReason },
     { statusReason: staticReason },
   ])
@@ -125,6 +127,9 @@ test('CHECKS-002 a statically ignored mutant hides no other finding', async () =
   await fails(staticIgnored, hybrid);
   // Nor for one ignored for another reason.
   await fails(staticIgnored, reportWith('Ignored', { statusReason: 'Ignored by owner' }));
+  // Nor is a mutant that ran left out, whatever its other fields say.
+  for (const status of ['Survived', 'NoCoverage'])
+    await fails(reportWith('Killed', {}), reportWith(status, staticFields));
 });
 
 test('CHECKS-006 a rerun that ignores the mutant as static fails closed', async () => {
