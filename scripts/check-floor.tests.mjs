@@ -54,10 +54,93 @@ test('runtime errors stay visible and cannot mask a newly surviving mutant', () 
   assert.notDeepEqual(failed, survived);
 });
 
-test('CHECKS-002 ignored mutants are findings', () => {
+// `report` with more fields on its mutant, as Stryker's JSON report has them.
+function reportWith(status, fields, source = 'return true;\n') {
+  const result = report(source, 1, status);
+  Object.assign(result.files['src/example.ts'].mutants[0], fields);
+  return result;
+}
+// The exact fields of a static mutant in a real Stryker 10.1.1 report with
+// `ignoreStatic` on.
+const staticReason = 'Static mutant (and "ignoreStatic" was enabled)';
+const staticFields = { static: true, statusReason: staticReason, coveredBy: [] };
+const staticIgnored = reportWith('Ignored', staticFields);
+
+test('CHECKS-002 ignored mutants are findings unless Stryker ignored them as static', async () => {
   const ignored = badMutants(report('return true;\n', 1, 'Ignored'));
   assert.equal(ignored.length, 1);
   assert.throws(() => compare([], ignored, 'ignored-proof'), /new findings/);
+  const { mutationCompare } = await import('./check-floor.mjs');
+  for (const fields of [
+    {},
+    { static: true },
+    { static: true, statusReason: '' },
+    { static: true, statusReason: 'Ignored by owner' },
+    { static: true, statusReason: 'Ignored because of static mutant' },
+    { static: true, statusReason: `${staticReason}, not really` },
+    { static: false, statusReason: staticReason },
+    { statusReason: staticReason },
+  ])
+    for (const base of ['Killed', 'CompileError'])
+      await assert.rejects(
+        mutationCompare(
+          floorState,
+          fakeRunner({ base: reportWith(base, {}), tip: reportWith('Ignored', fields) }).runner,
+        ),
+        /^Error: mutation: 1 new findings\n.*"Ignored"\]$/,
+        JSON.stringify(fields),
+      );
+});
+
+test('CHECKS-002 statically ignored mutants are left out of the comparison at base and tip', async () => {
+  const { mutationCompare } = await import('./check-floor.mjs');
+  const passes = async (base, tip) => {
+    const { runner, calls } = fakeRunner({ base, tip });
+    await mutationCompare(floorState, runner);
+    assert.deepEqual(
+      calls.map(({ label }) => label),
+      ['base', 'tip'],
+    );
+  };
+  // The switch turned on by the branch: the base still ran the mutant.
+  for (const status of ['Killed', 'Survived', 'NoCoverage', 'Timeout'])
+    await passes(reportWith(status, { static: true }), staticIgnored);
+  // The switch on at both sides, and a static mutant the branch adds.
+  await passes(staticIgnored, staticIgnored);
+  await passes({ files: {} }, staticIgnored);
+  assert.deepEqual(badMutants(staticIgnored), []);
+});
+
+test('CHECKS-002 a statically ignored mutant hides no other finding', async () => {
+  const { mutationCompare } = await import('./check-floor.mjs');
+  const fails = (base, tip) =>
+    assert.rejects(
+      mutationCompare(floorState, fakeRunner({ base, tip }).runner),
+      /^Error: mutation: 1 new findings\n/,
+    );
+  // A hybrid static mutant (tests also cover it at run time) still runs.
+  const hybrid = reportWith('Survived', { static: true, coveredBy: ['1'] });
+  await fails(reportWith('Killed', { static: true, coveredBy: ['1'] }), hybrid);
+  // Left out at base, so it is no old debt for one that runs and survives at tip.
+  await fails(staticIgnored, hybrid);
+  // Nor for one ignored for another reason.
+  await fails(staticIgnored, reportWith('Ignored', { statusReason: 'Ignored by owner' }));
+});
+
+test('CHECKS-006 a rerun that ignores the mutant as static fails closed', async () => {
+  const { mutationCompare } = await import('./check-floor.mjs');
+  const ran = (status) => reportWith(status, { static: true, coveredBy: ['1'] });
+  for (const rerun of [
+    { 'rerun-base': ran('Killed'), 'rerun-tip': staticIgnored },
+    { 'rerun-base': staticIgnored, 'rerun-tip': ran('Survived') },
+  ])
+    await assert.rejects(
+      mutationCompare(
+        floorState,
+        fakeRunner({ base: ran('Timeout'), tip: ran('Survived'), ...rerun }).runner,
+      ),
+      /missing from rerun: /,
+    );
 });
 
 test('CHECKS-001 changed tests select direct and transitive subjects', async () => {

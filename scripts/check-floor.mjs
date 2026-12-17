@@ -84,8 +84,15 @@ async function subjects(directory) {
   const exclude = config.mutate.filter((pattern) => pattern.startsWith('!')).map((p) => p.slice(1));
   return [...globSync(positive, { cwd: directory, exclude })].sort();
 }
+// The reason Stryker 10.1.1 gives a mutant that `ignoreStatic` left unrun. Any
+// other text, such as a later version's, keeps the mutant a finding.
+const staticReason = 'Static mutant (and "ignoreStatic" was enabled)';
+const staticallyIgnored = (mutant) =>
+  mutant.status === 'Ignored' && mutant.static === true && mutant.statusReason === staticReason;
 // Identity without the outcome category: path, mutator, span, replacement and
 // trimmed containing lines, for every mutant whose status passes `accept`.
+// Statically ignored mutants are left out of every comparison, base, tip and
+// rerun alike (owner ruling 2026-12-17, docs/checks.md).
 function identities(report, accept) {
   const result = [];
   for (const [file, entry] of Object.entries(report.files)) {
@@ -93,7 +100,7 @@ function identities(report, accept) {
     const offset = ({ line, column }) =>
       lines.slice(0, line - 1).reduce((n, s) => n + s.length + 1, 0) + column - 1;
     for (const mutant of entry.mutants) {
-      if (!accept(mutant.status)) continue;
+      if (staticallyIgnored(mutant) || !accept(mutant.status)) continue;
       const { start, end } = mutant.location;
       result.push({
         status: mutant.status,
